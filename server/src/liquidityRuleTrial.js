@@ -190,6 +190,9 @@ export async function trialLiquidityRule(ruleId, body = {}, actor = null) {
   const version = String(body.version || "").trim();
   const jurisdiction = String(body.jurisdiction || "").trim().toUpperCase();
   if (!version) throw fail(400, "需要指定监管规则版本");
+  if (body.configSource && body.configSource !== "live") {
+    throw fail(400, "试跑只支持实时配置（live）；快照配置请走正式计算");
+  }
   if (actor && jurisdiction) {
     assertJurisdiction(actor, jurisdiction, "没有该司法管辖区的规则配置访问权限");
   }
@@ -278,6 +281,9 @@ export async function trialLiquidityRule(ruleId, body = {}, actor = null) {
     appliedInCalculation: APPLIED_IN_CALCULATION,
     calculationNote: CALCULATION_NOTE,
     emptySemantics: EMPTY_SEMANTICS,
+    configSource: "live",
+    configSourceLabel: "实时配置（非快照）",
+    snapshotId: "",
     sampleSource: loaded.source,
     sampleNote: loaded.note,
     sampleCount: samples.length,

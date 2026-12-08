@@ -11,6 +11,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { pool, query } from "./db.js";
 import {
+  ruleConfigRequest, snapshotRuleConfigIssue, snapshotRuleConfigMessage
+} from "./ruleConfigPayload.js";
+import {
   autoMapDataset, identifyDatasets, lcrInput, liquidityMeta, liquidityParams, liquidityRules,
   listLiquidityDictionaries, listLiquidityProducts, qualityDataset
 } from "./liquidity.js";
@@ -265,6 +268,20 @@ async function buildSnapshotConfig(cfg) {
     dictionaries: dictionaries.dictionaries || [],
     engineVersion: "lcr-engine-v1",
     createdAt: nowText()
+  };
+}
+
+async function snapshotConfigFromRow(task) {
+  const snapshotId = task.snapshotId || task.snapshot_id;
+  if (!snapshotId) return null;
+  const rows = await query("SELECT * FROM hqla_snapshot WHERE id = ?", [snapshotId]);
+  if (!rows.length) return null;
+  const config = parseJson(rows[0].config_json, null);
+  if (!config) return null;
+  return {
+    config,
+    id: snapshotId,
+    version: rows[0].rule_version || (task.cfg && task.cfg.ruleVersion) || ""
   };
 }
 
@@ -863,14 +880,8 @@ async function configuredProducts(task) {
 // ---------------------------------------------------------------- Phase 2：记录级识别与字段对应
 
 async function snapshotConfig(task) {
-  const snapshotId = task.snapshotId || task.snapshot_id;
-  if (snapshotId) {
-    const rows = await query("SELECT * FROM hqla_snapshot WHERE id = ?", [snapshotId]);
-    if (rows.length) {
-      const config = parseJson(rows[0].config_json, null);
-      if (config) return config;
-    }
-  }
+  const snapshot = await snapshotConfigFromRow(task);
+  if (snapshot) return snapshot.config;
   const cfg = task.cfg || {};
   if (!cfg.ruleVersion) return null;
   const jurisdiction = String(cfg.jurisdiction || "HK").toUpperCase();
@@ -1959,7 +1970,12 @@ export async function listTaskQualityIssues(id, queryParams = {}) {
 export async function preflightTask(id, options = {}) {
   const task = await getTask(id);
   const allowPartial = options.allowPartial === true;
-  const config = await snapshotConfig(task);
+  const snapshot = await snapshotConfigFromRow(task);
+  const config = snapshot ? snapshot.config : null;
+  const version = (task.cfg && task.cfg.ruleVersion) || (snapshot && snapshot.version) || "";
+  const ruleConfigIssue = snapshot
+    ? snapshotRuleConfigIssue(config)
+    : { ok: false, missing: ["rules", "lists", "dictionaries"], unstructured: [] };
   const checks = [];
   const blocking = [];
   const warnings = [];
@@ -1971,8 +1987,30 @@ export async function preflightTask(id, options = {}) {
   };
   push("input", "输入数据", task.datasets && task.datasets.length ? "PASS" : "BLOCK",
     task.datasets && task.datasets.length ? task.datasets.length + " 个数据集" : "还没有导入数据集");
-  push("snapshot", "配置快照", config ? "PASS" : "BLOCK", config ? "快照可用" : "任务没有可用的配置快照");
-  if (config) {
+  push("snapshot", "配置快照", snapshot ? "PASS" : "BLOCK",
+    snapshot
+      ? `快照 ${snapshot.id} 可用`
+      : snapshotRuleConfigMessage(ruleConfigIssue, { taskId: id, version }));
+  if (snapshot) {
+    const detail = { snapshotId: snapshot.id, version: snapshot.version };
+    const rulesBlocked = ruleConfigIssue.missing.includes("rules") || ruleConfigIssue.unstructured.length > 0;
+    push("snapshot-rules", "规则配置",
+      rulesBlocked ? "BLOCK" : "PASS",
+      ruleConfigIssue.missing.includes("rules")
+        ? snapshotRuleConfigMessage({ missing: ["rules"], unstructured: [] }, detail)
+        : (ruleConfigIssue.unstructured.length
+          ? snapshotRuleConfigMessage({ missing: [], unstructured: ruleConfigIssue.unstructured }, detail)
+          : (config.rules || []).length + " 条规则"));
+    push("snapshot-lists", "规则名单",
+      ruleConfigIssue.missing.includes("lists") ? "BLOCK" : "PASS",
+      ruleConfigIssue.missing.includes("lists")
+        ? snapshotRuleConfigMessage({ missing: ["lists"], unstructured: [] }, detail)
+        : (config.lists || []).length + " 张名单");
+    push("snapshot-dictionaries", "规则字典",
+      ruleConfigIssue.missing.includes("dictionaries") ? "BLOCK" : "PASS",
+      ruleConfigIssue.missing.includes("dictionaries")
+        ? snapshotRuleConfigMessage({ missing: ["dictionaries"], unstructured: [] }, detail)
+        : (config.dictionaries || []).length + " 个字典");
     const unusable = catalogProducts(config).filter(
       (product) => product.status !== "LIVE" || !product.completeness || product.completeness.score < 100
     );
@@ -2057,7 +2095,20 @@ export async function computeTaskRun(id, body = {}) {
   if (!preflight.ok) throw fail(400, "计算前检查未通过：" + preflight.blocking.join("；"));
   const task = await getTask(id);
   if (task.status === "archived") throw fail(400, "已归档任务不能重新计算");
-  const config = await snapshotConfig(task);
+  const snapshot = await snapshotConfigFromRow(task);
+  if (!snapshot) {
+    throw fail(400, snapshotRuleConfigMessage(
+      { missing: ["rules", "lists", "dictionaries"], unstructured: [] },
+      { taskId: id, version: (task.cfg && task.cfg.ruleVersion) || "" }
+    ));
+  }
+  const ruleConfigIssue = snapshotRuleConfigIssue(snapshot.config);
+  if (!ruleConfigIssue.ok) {
+    throw fail(400, snapshotRuleConfigMessage(ruleConfigIssue, {
+      taskId: id, snapshotId: snapshot.id, version: snapshot.version
+    }));
+  }
+  const config = snapshot.config;
   const products = catalogProducts(config);
   const productMap = productMapOf(products);
   const excluded = new Set(preflight.excludedRecordIds || []);
@@ -2107,7 +2158,8 @@ export async function computeTaskRun(id, body = {}) {
     task: { id, datasets: [...groups.values()] },
     products,
     tables: (config && config.tables) || [],
-    params: (config && config.params) || []
+    params: (config && config.params) || [],
+    ...ruleConfigRequest(config, snapshot.id)
   });
   const [maxRows] = await query("SELECT COALESCE(MAX(run_no), 0) AS maxNo FROM hqla_task_run WHERE task_id = ?", [id]);
   const runNo = (Number(maxRows && maxRows.maxNo) || 0) + 1;
