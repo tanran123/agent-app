@@ -66,6 +66,9 @@ function money(value) {
   if (value == null || Number.isNaN(Number(value))) return "—";
   return Number(value).toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
+function exceptionText(row) {
+  return ((row && row.exceptions) || []).map((item) => item.text).filter(Boolean).join("；") || "EAD 公式没有取到值";
+}
 function shortMoney(value) {
   const n = Number(value);
   if (!Number.isFinite(n)) return "—";
@@ -267,7 +270,10 @@ const classesOf = (data) => [...new Set((data.results || []).map((row) => row.ex
                 <td class="num">{{ money(row.onEad) }}</td>
                 <td class="num">{{ money(row.offEad) }}</td>
                 <td class="num">{{ money(row.rwa) }}</td>
-                <td><span class="tag" :class="TONE[row.status] || 'muted'">{{ STATUS[row.status] || row.status }}</span></td>
+                <td>
+                  <span class="tag" :class="TONE[row.status] || 'muted'">{{ STATUS[row.status] || row.status }}</span>
+                  <span v-if="row.ead == null" class="tag danger" style="margin-left: 4px" :title="exceptionText(row)">EAD 未取到值</span>
+                </td>
                 <td class="dim">{{ row.reference && row.reference.clause ? row.reference.clause : "—" }}</td>
               </tr>
             </tbody>
@@ -281,7 +287,7 @@ const classesOf = (data) => [...new Set((data.results || []).map((row) => row.ex
           <div class="grid c4" style="margin-bottom: 12px">
             <div class="kpi accent"><div class="k-label">暴露大类</div><div class="k-value sm">{{ picked.exposureClass || "未分类" }}</div></div>
             <div class="kpi"><div class="k-label">风险权重</div><div class="k-value sm">{{ pct(picked.riskWeight) }}</div></div>
-            <div class="kpi"><div class="k-label">EAD</div><div class="k-value sm">{{ money(picked.ead) }}</div></div>
+            <div class="kpi"><div class="k-label">EAD</div><div class="k-value sm">{{ picked.ead == null ? "未取到值" : money(picked.ead) }}</div></div>
             <div class="kpi"><div class="k-label">RWA</div><div class="k-value sm">{{ money(picked.rwa) }}</div></div>
           </div>
           <div class="panel">
@@ -293,7 +299,7 @@ const classesOf = (data) => [...new Set((data.results || []).map((row) => row.ex
                 <div class="k">产品</div><div class="v">{{ data.products[picked.product] || picked.product || "未识别" }}</div>
                 <div class="k">暴露子类</div><div class="v">{{ picked.exposureSubClass || "—" }}</div>
                 <div class="k">命中规则</div><div class="v mono">{{ picked.matchedRule || "—" }}</div>
-                <div class="k">表内 / 表外 EAD</div><div class="v">{{ money(picked.onEad) }} / {{ money(picked.offEad) }}</div>
+                <div class="k">表内 / 表外 EAD</div><div class="v">{{ picked.ead == null ? "未取到值" : money(picked.onEad) + " / " + money(picked.offEad) }}</div>
                 <div class="k">EAD 公式</div><div class="v">{{ picked.eadFormula || "—" }}</div>
                 <div class="k">监管依据</div><div class="v">{{ picked.reference ? (picked.reference.doc || "") + " " + (picked.reference.clause || "") : "—" }}</div>
               </div>

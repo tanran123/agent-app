@@ -22,6 +22,8 @@ const pageError = ref("");
 const pageMessage = ref("");
 const saveIssues = ref([]);
 const toast = ref("");
+const configIssues = computed(() => (data.value && Array.isArray(data.value.issues) ? data.value.issues : []));
+const saveWarnings = computed(() => (data.value && Array.isArray(data.value.saveWarnings) ? data.value.saveWarnings : []));
 
 const trial = ref(false);
 const trialProduct = ref(null);
@@ -117,12 +119,29 @@ function pick(code) {
   pageMessage.value = "";
 }
 
+function ruleUnbound(rule) {
+  return (rule && rule.fields || []).filter((field) => field && (field.unbound === true || !field.stdField));
+}
+
 function statusOf(item) {
   if (!item.needed) return { cls: "muted", text: "无需配置" };
   if (!item.side) return { cls: "warn", text: "待选表内/表外" };
   if (!item.rules.length) return { cls: "danger", text: "未配置规则" };
+  if (item.rules.some((rule) => ruleUnbound(rule).length)) return { cls: "danger", text: "字段未绑定" };
   if (item.rules.every((rule) => rule._check && rule._check.ok)) return { cls: "ok", text: "已配置" };
   return { cls: "warn", text: "待完善" };
+}
+
+const AMOUNT_UNITS = new Set(["HKD", "CNY", "USD", "MOP", "EUR", "GBP", "JPY", "AUD", "CAD", "CHF", "SGD", "TWD"]);
+function fieldSourceKind(field) {
+  if (!field || String(field.status || "ACTIVE") === "DISABLED") return "none";
+  const required = field.required === true;
+  const defaulted = field.inputMode === "default" || field.sharedDefaults === true || String(field.defaultValue || "") !== "";
+  const amount = String(field.type || "") === "number" && AMOUNT_UNITS.has(String(field.unit || "").toUpperCase());
+  if (amount) return required && !defaulted ? "required" : "none";
+  if (required) return "required";
+  if (defaulted) return "default";
+  return "none";
 }
 
 /* ---------------- 公式校验 ---------------- */
@@ -411,7 +430,31 @@ async function rerun() {
 <template>
   <AsyncView ref="view" :load="load">
     <template #default>
+      <div class="notice info">
+        <span class="ni">i</span>
+        <div><b>配置校验</b>与<b>运行可执行</b>分开看：本页的「已配置 / 字段未绑定」只反映字段绑定与发布门禁条件；EAD 能否算出还取决于数据准备是否有值，请到任务工作台的 EAD 计算结果查看逐笔状态。</div>
+      </div>
       <div v-if="pageError" class="notice danger"><span class="ni">!</span><div>{{ pageError }}</div></div>
+      <div v-if="configIssues.length" class="notice danger">
+        <span class="ni">!</span>
+        <div>
+          <b>配置校验未通过，发布门禁会拦截：</b>
+          <ul style="margin: 6px 0 0 18px; padding: 0">
+            <li v-for="(issue, index) in configIssues" :key="'ci' + index">{{ issue }}</li>
+          </ul>
+        </div>
+      </div>
+      <div v-if="saveWarnings.length" class="notice warn">
+        <span class="ni">!</span>
+        <div>
+          <b>已保存，但以下字段未绑定或没有数据来源：</b>
+          <ul style="margin: 6px 0 0 18px; padding: 0">
+            <li v-for="(issue, index) in saveWarnings" :key="'sw' + index">
+              {{ issue.productLabel || issue.product }} / {{ issue.ruleId }} / {{ issue.field }}：{{ issue.reason }}
+            </li>
+          </ul>
+        </div>
+      </div>
       <div v-if="saveIssues.length" class="notice danger">
         <span class="ni">!</span>
         <div>
@@ -673,6 +716,21 @@ async function rerun() {
                             <div v-for="(msg, i) in rule._check.warnings || []" :key="'w' + i" class="fx-warn">
                               <span class="fx-ic">!</span><div class="fx-d">{{ msg }}</div>
                             </div>
+                            <div v-if="ruleUnbound(rule).length" class="fx-warn">
+                              <span class="fx-ic">!</span>
+                              <div class="fx-d">
+                                未绑定（缺数据来源）：
+                                {{ ruleUnbound(rule).map((f) => (f.name || f.code) + "（" + (f.code || "—") + "）").join("、") }}
+                                —— 发布门禁会拦截
+                              </div>
+                            </div>
+                            <div v-if="(rule.fields || []).some((f) => f.source_kind === 'default')" class="fx-warn">
+                              <span class="fx-ic">!</span>
+                              <div class="fx-d">
+                                按默认值取数：
+                                {{ (rule.fields || []).filter((f) => f.source_kind === 'default').map((f) => (f.name || f.code) + "（" + (f.stdField || f.code) + "）").join("、") }}
+                              </div>
+                            </div>
                             <details v-if="rule._check.ok && rule.structured" class="fx-struct">
                               <summary>查看结构化引用（引擎按此执行，不依赖中文名）</summary>
                               <div class="codeblock" style="margin-top: 6px; font-size: 10.5px">{{ JSON.stringify(rule.structured, null, 2) }}</div>
@@ -710,12 +768,16 @@ async function rerun() {
                                   :key="field.code"
                                   type="button"
                                   class="fx-fld"
-                                  :title="(field.meaning || '') + '（编码 ' + field.code + '，标准字段 ' + (field.stdField || '—') + '）'"
-                                  @click="insert(product, rule, field.name)"
+                                  :class="{ 'no-source': fieldSourceKind(field) === 'none' }"
+                                  :disabled="fieldSourceKind(field) === 'none'"
+                                  :title="(field.meaning || '') + '（编码 ' + field.code + '，标准字段 ' + (field.stdField || '—') + '）' + (fieldSourceKind(field) === 'none' ? '；无数据来源，不能作为公式字段' : fieldSourceKind(field) === 'default' ? '；按默认值' : '；必填列')"
+                                  @click="insert(product, rule, field.stdField || field.code)"
                                 >
                                   <span class="fx-fld-n">{{ field.name }}</span>
                                   <span class="fx-fld-c mono">{{ field.stdField || field.code }}</span>
-                                  <span v-if="field.required" class="fx-req">必填</span>
+                                  <span v-if="fieldSourceKind(field) === 'required'" class="fx-req">必填</span>
+                                  <span v-else-if="fieldSourceKind(field) === 'default'" class="fx-req default-src">按默认值</span>
+                                  <span v-else class="fx-req no-src">无数据来源</span>
                                 </button>
                                 <button v-if="product.side === 'off' && (!eadFieldQuery || 'ccf'.includes(eadFieldQuery.trim().toLowerCase()))" type="button" class="fx-fld ccf" title="信用转换系数，由本规则配置" @click="insert(product, rule, 'CCF')">
                                   <span class="fx-fld-n">CCF</span>

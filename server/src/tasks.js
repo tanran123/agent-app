@@ -244,7 +244,7 @@ export async function readRwaTaskReadiness(version, jurisdiction = "") {
     const incomplete = eadNeeded.length - eadReady.length;
     if (incomplete) issues.push("EAD 配置不完整：" + incomplete + " 个产品缺少表内/表外或公式");
   }
-  (ead.issues || []).forEach((text) => issues.push("EAD 配置不可执行：" + text));
+  (ead.issues || []).forEach((text) => issues.push("EAD 配置待补充：" + text));
   if (crmNeeded.length && crmReady.length < crmNeeded.length) {
     issues.push("信用风险缓释配置不完整：" + (crmNeeded.length - crmReady.length) + " 个产品缺少字段绑定或合格缓释物");
   }

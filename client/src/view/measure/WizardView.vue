@@ -101,6 +101,7 @@ const resultGap = computed(() => {
   const missingWeight = rows.filter((row) => row.riskWeight == null || Number.isNaN(Number(row.riskWeight)));
   return {
     missingEad: missingEad.length,
+    missingEadRows: missingEad,
     missingWeight: missingWeight.length,
     blocked: !rows.length || missingEad.length > 0 || missingWeight.length > 0
   };
@@ -960,6 +961,10 @@ watch(productCodes, (codes) => {
   eadProduct.value = withRule || codes[0] || "";
 }, { immediate: true });
 const eadRows = computed(() => results.value.filter((row) => !eadProduct.value || row.product === eadProduct.value));
+const eadMissingRows = computed(() => eadRows.value.filter((row) => row.ead == null));
+function exceptionText(row) {
+  return ((row && row.exceptions) || []).map((item) => item.text).filter(Boolean).join("；") || "EAD 公式没有取到值";
+}
 const mapGroups = computed(() => {
   if (!intake.value) return [];
   return Object.entries(intake.value.mappings).map(([code, suggestions]) => ({
@@ -1641,11 +1646,21 @@ onMounted(async () => {
                   <td>{{ row.name }}</td>
                   <td class="num">{{ money(row.onEad) }}</td>
                   <td class="num">{{ money(row.offEad) }}</td>
-                  <td class="num">{{ money(row.ead) }}</td>
+                  <td class="num">
+                    <span v-if="row.ead == null" class="tag danger" :title="exceptionText(row)">未取到值</span>
+                    <template v-else>{{ money(row.ead) }}</template>
+                  </td>
                   <td>{{ row.eadFormula || "—" }}</td>
                 </tr>
               </tbody>
             </table>
+          </div>
+          <div v-if="eadMissingRows.length" class="notice danger" style="margin-top: 10px">
+            <span class="ni">!</span>
+            <div>
+              <b>{{ eadMissingRows.length }} 笔 EAD 未取到值：</b>
+              <span v-for="row in eadMissingRows" :key="row.loanId" style="margin-left: 6px">{{ row.loanId }}：{{ exceptionText(row) }}。</span>
+            </div>
           </div>
         </template>
         <div class="btn-group" style="margin-top: 12px">
@@ -1704,7 +1719,10 @@ onMounted(async () => {
                 <td class="mono">{{ row.loanId }}</td>
                 <td>{{ row.exposureClass || "未分类" }}</td>
                 <td class="num">{{ pct(row.riskWeight) }}</td>
-                <td class="num">{{ money(row.ead) }}</td>
+                <td class="num">
+                  <span v-if="row.ead == null" class="tag danger" :title="exceptionText(row)">未取到值</span>
+                  <template v-else>{{ money(row.ead) }}</template>
+                </td>
                 <td class="num">{{ money(row.rwa) }}</td>
               </tr>
             </tbody>
@@ -1714,6 +1732,9 @@ onMounted(async () => {
           <span class="ni">!</span>
           <div>
             计量结果不完整：{{ resultGap.missingEad }} 笔没有 EAD，{{ resultGap.missingWeight }} 笔没有风险权重。补齐后才能写入正式批次。
+            <div v-if="resultGap.missingEadRows.length" style="margin-top: 6px">
+              <span v-for="row in resultGap.missingEadRows" :key="row.loanId" style="margin-right: 10px">{{ row.loanId }}：{{ exceptionText(row) }}。</span>
+            </div>
           </div>
         </div>
         <div v-if="pack.workbookError" class="notice danger"><span class="ni">!</span><div>{{ pack.workbookError }}</div></div>

@@ -312,9 +312,13 @@ table.data td select.user-pick { border-color: #93c5fd; background: #f8fbff; }
 }
 .fx-fld:hover { background: var(--brand-soft); border-color: var(--brand-2); color: var(--brand); }
 .fx-fld.ccf { border-color: #cfe0f4; background: var(--info-soft); }
+.fx-fld:disabled, .fx-fld.no-source { opacity: .55; cursor: not-allowed; background: var(--bg-2); }
+.fx-fld.no-source:hover { border-color: var(--line); color: inherit; background: var(--bg-2); }
 .fx-fld-n { font-weight: 500; }
 .fx-fld-c { font-size: 10px; color: var(--ink-3); }
 .fx-req { font-size: 9.5px; background: var(--danger-soft); color: var(--danger); padding: 0 4px; border-radius: 3px; }
+.fx-req.default-src { background: var(--warn-soft); color: #7d4c00; }
+.fx-req.no-src { background: var(--bg-3); color: var(--ink-3); }
 
 /* 敞口划分配置 · 分类 + 权重决策流程图 */
 .flow-shell { display: flex; flex-direction: column; gap: 10px; }

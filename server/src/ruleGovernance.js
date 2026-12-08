@@ -434,7 +434,7 @@ function modulesOf(raw, framework) {
 async function applyEadValidation(state, row) {
   const ead = await readEadConfig({ version: row.version, jurisdiction: row.jurisdiction });
   if (ead.issues.length) {
-    const texts = ead.issues.map((text) => "EAD 配置不可执行：" + text);
+    const texts = ead.issues.map((text) => "EAD 配置待补充：" + text);
     state.errors.push(...texts);
     const module = state.modules.find((item) => item.key === "ead");
     if (module) {

@@ -399,6 +399,27 @@ const targetGroupMeta = computed(() => {
   };
   add(classDoc.value);
   add(weightDoc.value);
+  (props.standardFieldGroups || []).forEach((group) => {
+    const id = group && (group.group_id || group.id);
+    if (id !== "EAD_CALC" || map.has(id)) return;
+    map.set(id, {
+      label: group.label || id,
+      description: group.description || "",
+      order: typeof group.order === "number" ? group.order : 100
+    });
+  });
+  return map;
+});
+
+// 产品注册 EAD_CALC 分组的标准字段：作为映射目标时自动带 EAD_CALC 标记，
+// 不再按「不在分类/权重文档」判为非法目标。
+const eadStandardFields = computed(() => {
+  const map = new Map();
+  (props.standardFields || []).forEach((field) => {
+    if (!field || field.deleted || !field.name) return;
+    if (String(field.group || "") !== "EAD_CALC") return;
+    map.set(String(field.name), field);
+  });
   return map;
 });
 
@@ -492,16 +513,18 @@ const allTargetFields = computed(() => {
   (props.document.mappings || []).forEach((mapping) => {
     if (!mapping || !mapping.target_field || seen.has(mapping.target_field)) return;
     seen.add(mapping.target_field);
+    const eadDef = eadStandardFields.value.get(String(mapping.target_field)) || null;
     const scopeDef = activeScopeDefMap.value.get(mapping.target_field) || scopeDefMap.value.get(mapping.target_field) || null;
-    const group = (scopeDef && scopeDef.group) || "UNGROUPED";
+    const group = eadDef ? "EAD_CALC" : ((scopeDef && scopeDef.group) || "UNGROUPED");
     const meta = targetGroupMeta.value.get(group);
     list.push({
       name: mapping.target_field,
-      label: mapping.target_field,
-      type: mapping.target_type || "string",
-      standardCode: mapping.target_standard || "",
+      label: eadDef ? (eadDef.label || eadDef.name) : mapping.target_field,
+      labelEn: eadDef ? (eadDef.labelEn || eadDef.label_en || "") : "",
+      type: eadDef ? (eadDef.type || mapping.target_type || "string") : (mapping.target_type || "string"),
+      standardCode: eadDef ? (eadDef.standard_code || eadDef.standardCode || "") : (mapping.target_standard || ""),
       group: group,
-      groupLabel: (scopeDef && scopeDef.groupLabel) || (meta ? meta.label : "未在规则集定义"),
+      groupLabel: (scopeDef && scopeDef.groupLabel) || (meta ? meta.label : (eadDef ? "EAD 计算" : "未在规则集定义")),
       groupOrder: scopeDef && scopeDef.groupOrder != null ? scopeDef.groupOrder : (meta ? meta.order : 1000),
       groupDescription: meta ? meta.description : "",
       required: mapping.required === true || requiredFieldSet.value.has(mapping.target_field) || !!(scopeDef && scopeDef.required),
@@ -512,16 +535,16 @@ const allTargetFields = computed(() => {
       externalInput: !!(scopeDef && scopeDef.externalInput),
       preparedInput: !!(scopeDef && scopeDef.preparedInput),
       inScope: !scopeActive.value || scopeFieldSet.value.has(mapping.target_field),
-      options: [],
-      meaning: "",
+      options: eadDef && Array.isArray(eadDef.enumValues) ? eadDef.enumValues : [],
+      meaning: eadDef ? (eadDef.description || eadDef.label || eadDef.name) : "",
       note: "",
-      dictionaryCode: "",
-      unit: mapping.unit || "",
+      dictionaryCode: eadDef ? (eadDef.dictionary || "") : "",
+      unit: eadDef ? (eadDef.unit || "") : (mapping.unit || ""),
       derivation: null,
       usedBy: [],
       usageKinds: [],
-      doc: "未定义",
-      defined: false
+      doc: eadDef ? "产品注册" : "未定义",
+      defined: eadDef ? true : false
     });
   });
   return list;
@@ -585,6 +608,7 @@ const targetMap = computed(() => {
 function invalidTargetReason(link) {
   if (!link || !link.target) return "";
   const field = targetMap.value[link.target];
+  if (eadStandardFields.value.has(String(link.target))) return "";
   if (!field || field.defined === false) return "目标字段不在当前分类或权重规则文档中";
   if (field.ruleOutput) return "目标字段是规则输出字段，不能建立产品字段映射";
   if (field.externalInput) return "目标字段是外部输入字段，不能建立产品字段映射";
@@ -4129,7 +4153,9 @@ function currentBody() {
       transform: transform,
       required: original.required !== undefined ? original.required : true,
       missing_policy: original.missing_policy || target.missingPolicy || "manual_review",
-      target_group: original.target_group || target.group || "PRODUCT_TRANSACTION",
+      target_group: eadStandardFields.value.has(String(link.target))
+        ? "EAD_CALC"
+        : (original.target_group || target.group || "PRODUCT_TRANSACTION"),
       role: original.role || (target.systemCalc ? "COMPUTED" : "RULE_INPUT"),
       description: original.description || source.label || "",
       regulatory_reference: original.regulatory_reference || ""

@@ -552,6 +552,43 @@ export async function weightV35Pack(pack, version, jurisdiction, config = null) 
   return pack;
 }
 
+function missingEadInputs(rule, facts, mappingRows) {
+  const refs = [];
+  const walk = (node) => {
+    if (!node || typeof node !== "object") return;
+    if (node.kind === "var") refs.push(node);
+    if (node.left) walk(node.left);
+    if (node.right) walk(node.right);
+    if (node.arg) walk(node.arg);
+    if (Array.isArray(node.args)) node.args.forEach(walk);
+  };
+  walk((rule && rule.structured) || rule);
+  const fields = (rule && rule.fields) || [];
+  const rows = mappingRows || [];
+  const out = [];
+  const seen = new Set();
+  refs.forEach((ref) => {
+    const name = String(ref.name || "");
+    if (!name || name === "CCF" || seen.has(name)) return;
+    seen.add(name);
+    const value = facts[name];
+    if (value != null && value !== "") return;
+    const field = fields.find((item) => (
+      (item.stdField || item.code || item.name) === name || item.code === name || item.name === ref.label
+    ));
+    const code = String((field && (field.code || field.stdField)) || name);
+    const label = String((field && (field.name || field.code)) || ref.label || name);
+    const mapped = rows.find((item) => item && (
+      item.stdCode === code || item.stdField === name || item.stdField === code
+    ));
+    let reason = "数据准备没有取到该字段的值";
+    if (mapped && !mapped.column) reason = "数据准备缺少该列（未对到表头）";
+    else if (mapped && mapped.column) reason = "数据准备列「" + mapped.column + "」为空";
+    out.push({ code, name: label, reason });
+  });
+  return out;
+}
+
 function evalEadRule(config, facts) {
   for (const rule of (config && config.rules) || []) {
     const when = rule.conditions;
@@ -708,7 +745,17 @@ export async function finalizeV35Pack(pack, version, config = null) {
           n: index + 1, label: item.label || item.type, display: item.value, value: item.value
         }));
       } else {
-        row.exceptions = (row.exceptions || []).concat([{ level: "error", text: "EAD 公式没有取到值" }]);
+        const mappingRows = (pack.intake && pack.intake.mappings && pack.intake.mappings[row.product]) || [];
+        const missing = hit && hit.rule ? missingEadInputs(hit.rule, facts, mappingRows) : [];
+        const text = missing.length
+          ? "EAD 公式没有取到值：" + missing.map((item) => item.name + "（" + item.code + "）" + item.reason).join("；") + "，请补齐数据准备"
+          : "EAD 公式没有取到值，请检查规则字段绑定和数据准备列";
+        row.exceptions = (row.exceptions || []).concat([{
+          level: "error",
+          code: "EAD_FORMULA_EMPTY",
+          text,
+          fields: missing
+        }]);
       }
     } else if (config && !config.needed) {
       row.exceptions = (row.exceptions || []).concat([{ level: "info", text: config.reason || "该产品无需配置 EAD" }]);
