@@ -8,7 +8,7 @@ import { pool, query } from "./db.js";
 import { activeLlm } from "./admin.js";
 import { requestContext } from "./requestContext.js";
 import { eadConfigMap } from "./eadConfig.js";
-import { resolveVersionRef } from "./ruleVersion.js";
+import { assertVersionKnown, resolveVersionRef } from "./ruleVersion.js";
 import { latestPublishedSnapshot, loadRwaConfig } from "./ruleGovernance.js";
 import { cellText, productGroups } from "./measureSampling.js";
 import { configProducts, versionRuleDocuments } from "./productStandard.js";
@@ -17,7 +17,7 @@ import { buildMeasureSchema, selectedSchema } from "./measureSchema.js";
 import { generateMeasureTemplate } from "./measureTemplate.js";
 import { loansFromTemplate, parseTemplateWorkbook } from "./measureIngest.js";
 import { validateTemplateLoans } from "./measureValidation.js";
-import { createUploadStore, demoRequiredError, duplicateSaveOutcome, requireUpload, resolveSaveSource, uploadExpiredError } from "./measureGuards.js";
+import { createUploadStore, demoRequiredError, duplicateSaveOutcome, lineDemoFields, requireUpload, resolveSaveSource, uploadExpiredError } from "./measureGuards.js";
 
 const require = createRequire(import.meta.url);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -1097,6 +1097,7 @@ export async function mapMeasureFields(body) {
   const version = body && body.version ? String(body.version) : "";
   const snapshotId = body && body.snapshotId ? String(body.snapshotId) : "";
   const jurisdiction = body && body.jurisdiction ? String(body.jurisdiction) : "";
+  if (version) await assertVersionKnown(version, jurisdiction);
   const config = snapshotId ? await loadRwaConfig({ snapshotId, mode: "formal" }) : null;
   const standard = config ? (config.products || []) : (version ? await configProducts(version) : []);
   let schema = null;
@@ -2707,8 +2708,9 @@ function weightText(value) {
   return (Number.isInteger(pct) ? String(pct) : String(pct)) + "%";
 }
 
-function lineDetail(row) {
+function lineDetail(row, demo = false) {
   return {
+    ...lineDemoFields(demo),
     productCode: row.productCode || "",
     source: row.source || {
       sheet: row.sheet || "",
@@ -3024,7 +3026,7 @@ export async function saveMeasureRun(body) {
           row.ead == null ? 0 : row.ead,
           row.rwa == null ? 0 : row.rwa,
           row.status || "ok",
-          JSON.stringify(lineDetail(row))
+          JSON.stringify(lineDetail(row, !uploaded))
         ]
       );
     }
@@ -3098,6 +3100,7 @@ function presentLine(row) {
   const reference = detail.reference || documentOf(row.detail_reference) || null;
   const crmNote = row.detail_crm_note && row.detail_crm_note !== "null" ? row.detail_crm_note : "";
   return {
+    ...lineDemoFields(detail.demo === true),
     loanId: row.loan_id,
     customer: detail.customer || (row.detail_customer && row.detail_customer !== "null" ? row.detail_customer : ""),
     name: detail.name || row.customer_name || (row.detail_name && row.detail_name !== "null" ? row.detail_name : ""),
@@ -3163,13 +3166,18 @@ export async function readMeasureRun(id) {
     demo: rules.demo === true,
     dataLabel: rules.demo === true ? "演示数据" : "",
     summary,
-    results: lines.map((line) => ({
-      ...presentLine(line),
-      operator: batch.operator || "",
-      ruleVersionId: batch.rule_version_id || "",
-      snapshotId: batch.snapshot_id || "",
-      createdAt: batch.created_at || ""
-    }))
+    results: lines.map((line) => {
+      const presented = presentLine(line);
+      const demo = rules.demo === true || presented.demo === true;
+      return {
+        ...presented,
+        ...lineDemoFields(demo),
+        operator: batch.operator || "",
+        ruleVersionId: batch.rule_version_id || "",
+        snapshotId: batch.snapshot_id || "",
+        createdAt: batch.created_at || ""
+      };
+    })
   };
 }
 

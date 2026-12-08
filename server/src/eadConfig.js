@@ -3,7 +3,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { pool, query } from "./db.js";
 import { configProducts } from "./productStandard.js";
-import { resolveVersionRef } from "./ruleVersion.js";
+import { assertVersionKnown, resolveVersionRef } from "./ruleVersion.js";
 import { assertRevision, assertVersionWritable, latestConfigRevision, recordRevision } from "./configAudit.js";
 
 const require = createRequire(import.meta.url);
@@ -337,10 +337,10 @@ export async function readEadConfig({ version = "", jurisdiction = "" } = {}) {
 }
 
 export async function checkEadFormula(productCode, side, formula, version = "") {
+  if (version) await assertVersionKnown(version);
   const products = await configProducts(version);
   const product = products.find((item) => item.code === productCode && (!version || item.ruleVersion === version))
-    || products.find((item) => item.code === productCode)
-    || (await configProducts("")).find((item) => item.code === productCode);
+    || (!version ? products.find((item) => item.code === productCode) : null);
   if (!product) throw fail("产品不存在：" + productCode);
   const which = side === "off" ? "off" : "on";
   const result = check(product, which, formula);

@@ -37,6 +37,20 @@ export async function resolveVersionRef(value, jurisdiction = "") {
   return ruleVersionId(text, jurisdiction);
 }
 
+/** 版本必须能解析到 rule_version；解析不到时明确报错，不回落默认产品库。 */
+export async function assertVersionKnown(value, jurisdiction = "") {
+  const text = String(value || "").trim();
+  if (!text) return "";
+  const id = await resolveVersionRef(text, jurisdiction);
+  if (!id) {
+    const error = new Error("版本不存在或未发布：" + text);
+    error.status = 400;
+    error.code = "VERSION_NOT_FOUND";
+    throw error;
+  }
+  return id;
+}
+
 /** 读取版本时同时给出 id；已有 id 时直接用。 */
 export async function resolveRuleVersion({ ruleVersionId: id = "", version = "", jurisdiction = "" } = {}) {
   if (id) return String(id);

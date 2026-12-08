@@ -260,7 +260,7 @@ const classesOf = (data) => [...new Set((data.results || []).map((row) => row.ex
             </thead>
             <tbody>
               <tr v-for="row in rowsOf(data)" :key="row.batchId + '-' + row.loanId" class="clickable" @click="picked = row">
-                <td>{{ row.batchName }}</td>
+                <td>{{ row.batchName }} <span v-if="row.demo" class="tag warn">演示数据</span></td>
                 <td class="mono">{{ row.loanId }}</td>
                 <td class="mono">{{ row.customer }}</td>
                 <td>{{ data.products[row.product] || row.product || "未识别" }}</td>

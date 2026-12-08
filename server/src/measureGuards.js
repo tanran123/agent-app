@@ -67,3 +67,7 @@ export function duplicateSaveOutcome({ requestId = "", importBatchId = "", name 
   if (duplicate && name && duplicate.name === name) return { kind: "name_taken" };
   return { kind: "conflict" };
 }
+
+export function lineDemoFields(demo) {
+  return demo === true ? { demo: true, dataLabel: "演示数据" } : { demo: false, dataLabel: "" };
+}

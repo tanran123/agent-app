@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   createUploadStore,
   duplicateSaveOutcome,
+  lineDemoFields,
   requireUpload,
   resolveSaveSource,
   UPLOAD_EXPIRED_MESSAGE
@@ -60,4 +61,10 @@ test("并发重复保存：同一 requestId 只写入一次，后到的一次返
   assert.equal(duplicateSaveOutcome({ requestId: "REQ-2", importBatchId: "", name: "B1", duplicate }).kind, "name_taken");
   assert.equal(duplicateSaveOutcome({ requestId: "REQ-2", importBatchId: "", name: "B2", duplicate }).kind, "conflict");
   assert.equal(duplicateSaveOutcome({ requestId: "REQ-2", importBatchId: "", name: "B2", duplicate: null }).kind, "conflict");
+});
+
+test("逐笔结果带演示标注，正式数据不带", () => {
+  assert.deepEqual(lineDemoFields(true), { demo: true, dataLabel: "演示数据" });
+  assert.deepEqual(lineDemoFields(false), { demo: false, dataLabel: "" });
+  assert.deepEqual(lineDemoFields(undefined), { demo: false, dataLabel: "" });
 });
