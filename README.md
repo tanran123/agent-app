@@ -20,6 +20,11 @@
 | `tools/import-liquidity.mjs` | 把 `server/data/liquidity.v1.0.0.json` 的流动性产品、标准字段、规则、参数表和名单导入某个监管规则版本。默认香港当前版本；`--reset` 先清空该版本的流动性配置。 |
 | `tools/import-rulesets.mjs` | 把 `docs/信用风险规则/` 下的香港 STC 分类规则、风险权重、8 套字段映射、产品注册、参数表和名单导入某个监管版本，写入 `rule_document`、`rule_parameter_table`、`rule_list`。用法：`node tools/import-rulesets.mjs --version HK-SA-2026.1 --jurisdiction HK`。 |
 | `tools/migrate-data-standards.mjs` | 从产品注册、分类/权重规则和映射文档生成版本级 `data_standard` 文档，并给标准字段、规则字段、映射补 `standard_code` / `source_standard` / `target_standard`，同时把 `source_type: enum` 归一为 `string`。默认 dry-run；确认后加 `--apply`。用法：`node tools/migrate-data-standards.mjs --version HK-SA-2026.1 [--validate|--apply]`。 |
+| `tools/clone-rule-version.mjs` | 把一个监管版本复制成新的草稿版本（规则文档、参数表、名单、EAD/CRM 配置、条款关系），用于在草稿上改配置而不动已发布版本。`--include-liquidity` 一并复制流动性配置，`--liquidity-from <版本>` 指定流动性来源，`--replace-liquidity` 重建已有草稿的流动性。支持 `--dry-run`、`--env-file`、`--prefix QA_`。 |
+| `tools/migrate-hk-ead-fields.mjs` | 香港 EAD 标准字段与绑定迁移：补 EAD_ON_BAL_AMT / EAD_OFF_BAL_AMT（含模板必填）、把 EAD 规则绑到有数据来源的标准字段，未绑定按 unbound 保存。只改草稿版本，可重复执行且无差异时全部 SKIP；`--dry-run`、`--env-file`、`--prefix QA_`。 |
+| `tools/verify-hk-ead-migration.mjs` | 只读验收 EAD 迁移：readEadConfig 问题数、validateRuleVersion 门禁、LOAN 的 EAD_ON_BAL_AMT 绑定、OFF_BALANCE 模板必填列、源版本仍只读。用法同上，另加 `--source-version`。 |
+| `tools/publish-rule-version.mjs` | 发布草稿版本并生成发布快照：发布前强制检查 readEadConfig 0 条、validateRuleVersion ok 且 errors=0；默认拒绝开发库 rwa。支持 `--dry-run`、`--env-file`、`--prefix QA_`、`--compare-version`。 |
+| `tools/disable-rule-version.mjs` | 停用监管版本，走页面同款 updateRuleVersion 分支：已发布版本会同时把快照置 SUPERSEDED、清空 published_snapshot_id，不能再建任务。支持 `--dry-run`、`--env-file`、`--prefix QA_`。 |
 | `tools/debug_step5.py` | 离线逐笔调试第五步暴露分类：打印规则文档、字段映射、facts、规则步骤和状态。用法见文件开头。 |
 | `tools/simulate_step5.py` | 模拟 8 个产品类型、28 笔债项，调用第五步分类并核对期望结果；留痕写在 `output/traces/step5/SIM-STEP5/`。 |
 | `tools/test_wizard.mjs` | 按向导顺序串行调用 Koa：上传、应用产品与映射、执行第五步分类、可选写入批次并读取结果明细。 |
