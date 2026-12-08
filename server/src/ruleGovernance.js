@@ -12,6 +12,7 @@ import { clearExposureCache } from "./exposureCache.js";
 import { mappingTargetErrors } from "./mappingTargets.js";
 import { liquidityRulePublishIssues } from "./liquidityRulePublish.js";
 import { APPLIED_IN_CALCULATION, CALCULATION_NOTE } from "./liquidityCalculation.js";
+import { ruleConfigSnapshotId } from "./ruleSnapshotId.js";
 export { assertRevision, latestConfigRevision, recordRevision };
 
 const require = createRequire(import.meta.url);
@@ -549,7 +550,7 @@ export async function createRuleConfigSnapshot(ruleVersionId, actor = "", status
     [ruleVersionId]
   );
   const snapshotNo = (Number(previous[0] && previous[0].no) || 0) + 1;
-  const id = "SNP-" + slug(ruleVersionId) + "-" + snapshotNo + "-" + Math.random().toString(36).slice(2, 6).toUpperCase();
+  const id = ruleConfigSnapshotId(ruleVersionId, snapshotNo);
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
