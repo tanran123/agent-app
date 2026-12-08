@@ -64,7 +64,6 @@ const fieldGroups = computed(() => (product.value ? product.value.fieldGroups ||
 const fields = computed(() => (product.value ? product.value.fields || [] : []));
 const dictionaries = computed(() => (data.value ? data.value.dictionaries || [] : []));
 const standards = computed(() => (data.value ? data.value.standards || [] : []));
-const calculationNote = computed(() => (data.value ? data.value.calculationNote || "" : ""));
 const standardMap = computed(() => new Map(standards.value.map((standard) => [standard.standardCode, standard])));
 const activeStandards = computed(() => standards.value.filter((standard) => standard.status === "ACTIVE"));
 const boundFieldCount = computed(() => fields.value.filter((field) => field.standardCode).length);
@@ -1097,9 +1096,6 @@ onMounted(load);
     </div>
 
     <div v-else-if="tab === 'rules'">
-      <p class="notice warn">
-        <b>计算口径：</b>{{ calculationNote }}
-      </p>
       <div class="panel">
         <div class="panel-head">
           <h3>规则配置</h3>

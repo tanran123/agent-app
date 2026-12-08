@@ -311,9 +311,6 @@ async function runPublish() {
               </div>
             </header>
             <p class="wb-subtitle">资本充足率和流动性两大监管支柱模块统一在同一版本内维护、校验与发布快照。</p>
-            <p class="notice warn">
-              <b>流动性规则：</b>{{ data.calculationNote }}
-            </p>
 
             <div v-if="detailOpen" class="wb-detail">
               <div><span>司法管辖区</span><b>{{ jurisdictionLabel(data.version.jurisdiction) }}</b></div>

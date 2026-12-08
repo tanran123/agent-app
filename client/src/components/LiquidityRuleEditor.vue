@@ -382,9 +382,6 @@ watch(form, () => { touch(); }, { deep: true });
         </div>
       </div>
 
-      <p class="notice warn lre-notice">
-        <b>计算口径：</b>{{ rule.calculationNote }}
-      </p>
       <p v-if="readOnly" class="notice info lre-notice">
         <b>只读：</b>{{ readOnlyReason || "当前规则不可编辑。" }}
       </p>
