@@ -12,8 +12,8 @@ import {
 } from "./tasks.js";
 import { trialEad } from "./ead.js";
 import {
-  getLiquidityRule, liquidityRuleDiff, liquidityRuleOptions, liquidityRuleRevisions,
-  rollbackLiquidityRule, saveLiquidityRule, validateLiquidityRule
+  createLiquidityRule, getLiquidityRule, liquidityRuleDiff, liquidityRuleOptions, liquidityRuleRevisions,
+  rollbackLiquidityRule, saveLiquidityRule, setLiquidityRuleStatus, validateLiquidityRule
 } from "./liquidityRuleConfig.js";
 import { trialLiquidityRule } from "./liquidityRuleTrial.js";
 import { checkEadFormula, readEadConfig, saveEadConfig } from "./eadConfig.js";
@@ -1981,6 +1981,15 @@ router.delete("/liquidity/data-standards/:standardCode", async (ctx) => {
 router.get("/liquidity/rules", async (ctx) => {
   const actor = await requireActor(ctx);
   ctx.body = await liquidityRules(ctx.query, actor);
+});
+router.post("/liquidity/rules", async (ctx) => {
+  const actor = await requireActor(ctx);
+  ctx.status = 201;
+  ctx.body = await createLiquidityRule(ctx.request.body || {}, actor);
+});
+router.post("/liquidity/rules/:ruleId/status", async (ctx) => {
+  const actor = await requireActor(ctx);
+  ctx.body = await setLiquidityRuleStatus(ctx.params.ruleId, ctx.request.body || {}, actor);
 });
 router.get("/liquidity/rules/options", async (ctx) => {
   const actor = await requireActor(ctx);

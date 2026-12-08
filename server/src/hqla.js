@@ -261,7 +261,8 @@ async function buildSnapshotConfig(cfg) {
     source: (meta.meta && meta.meta.source) || "",
     products: usable,
     packages: meta.packages || [],
-    rules: rules.rules || [],
+    // 停用规则不参与计算口径。
+    rules: (rules.rules || []).filter((rule) => String(rule.status || "ACTIVE").toUpperCase() !== "DISABLED"),
     params: params.params || [],
     tables: params.tables || [],
     lists: params.lists || [],
@@ -898,7 +899,7 @@ async function snapshotConfig(task) {
       lcrVersion: (meta.meta && meta.meta.lcrVersion) || cfg.lcrVersion || "",
       products: meta.products || [],
       packages: meta.packages || [],
-      rules: rules.rules || [],
+      rules: (rules.rules || []).filter((rule) => String(rule.status || "ACTIVE").toUpperCase() !== "DISABLED"),
       params: params.params || [],
       tables: params.tables || [],
       lists: params.lists || [],

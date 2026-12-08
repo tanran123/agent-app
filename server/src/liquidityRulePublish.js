@@ -51,6 +51,8 @@ export function liquidityRulePublishIssues(liquidity = {}) {
 
   for (const rule of rules) {
     const ruleId = String(rule.rule_id || "");
+    // 停用规则不参与发布门禁；保留在库内用于修订、审计和回滚。
+    if (String(rule.status || "ACTIVE").trim().toUpperCase() === "DISABLED") continue;
     const mode = String(rule.condition_mode || "TEXT_FALLBACK");
     if (mode !== "STRUCTURED") {
       issues.push(issue(ruleId, "TEXT_FALLBACK", "规则仍是 TEXT_FALLBACK，不能发布"));

@@ -5,6 +5,7 @@ import LiquidityConditionGroup from "@/components/LiquidityConditionGroup.vue";
 import LiquidityRuleTrialPanel from "@/components/LiquidityRuleTrialPanel.vue";
 import LiquidityRuleHistoryPanel from "@/components/LiquidityRuleHistoryPanel.vue";
 import {
+  createLiquidityRule,
   fetchLiquidityRule,
   fetchLiquidityRuleOptions,
   saveLiquidityRule,
@@ -15,7 +16,10 @@ import { askConfirm } from "@/utils/confirm";
 
 const props = defineProps({
   open: { type: Boolean, default: false },
+  mode: { type: String, default: "edit" },
   ruleId: { type: String, default: "" },
+  packageContext: { type: Object, default: null },
+  defaultProduct: { type: String, default: "" },
   jurisdiction: { type: String, default: "HK" },
   version: { type: String, default: "" }
 });
@@ -23,6 +27,8 @@ const emit = defineEmits(["close", "saved"]);
 
 const EDIT_ROLES = new Set(["R0", "R1", "R2", "R3"]);
 const ROLLBACK_ROLES = new Set(["R0", "R1", "R4"]);
+const CREATE_ROLES = new Set(["R0", "R1"]);
+const TOGGLE_ROLES = new Set(["R0", "R1"]);
 const TYPE_LABEL = { CONDITION: "条件判断", LOGIC: "条件组合", LIST_MATCH: "名单匹配", ROUTING: "分类路由" };
 const STATUS_LABEL = { ACTIVE: "启用", DISABLED: "停用" };
 const STATE_LABEL = { UNMAPPED: "未映射", EMPTY: "空值", HAS_VALUE: "有值" };
@@ -44,15 +50,44 @@ const activeTab = ref("edit");
 const revisionCount = ref(0);
 let loadToken = 0;
 
-const rule = computed(() => (detail.value ? detail.value.rule : null));
-const ruleType = computed(() => (rule.value ? rule.value.ruleType : ""));
+const creating = computed(() => props.mode === "create");
+const packageId = computed(() => String((props.packageContext && props.packageContext.packageId) || ""));
+const packageName = computed(() => String((props.packageContext && props.packageContext.packageName) || packageId.value));
+const rule = computed(() => {
+  if (creating.value) {
+    return {
+      ruleId: "保存后生成",
+      name: form.value.name || "新规则",
+      ruleType: form.value.ruleType,
+      ruleTypeName: TYPE_LABEL[form.value.ruleType] || form.value.ruleType,
+      status: "DISABLED",
+      revision: 0,
+      packageId: packageId.value,
+      packageName: packageName.value,
+      calculationNote: ""
+    };
+  }
+  return detail.value ? detail.value.rule : null;
+});
+const ruleType = computed(() => (creating.value ? form.value.ruleType : (rule.value ? rule.value.ruleType : "")));
 const isRouting = computed(() => ruleType.value === "ROUTING");
 const roleId = computed(() => String((currentUser() || {}).roleId || ""));
 const roleName = computed(() => String((currentUser() || {}).roleName || roleId.value || "未登录"));
 const roleCanEdit = computed(() => EDIT_ROLES.has(roleId.value));
-const readOnly = computed(() => !detail.value || !detail.value.editable || !roleCanEdit.value);
+const roleCanCreate = computed(() => CREATE_ROLES.has(roleId.value));
+const canToggleStatus = computed(() => !creating.value && TOGGLE_ROLES.has(roleId.value));
+const readOnly = computed(() => (
+  creating.value ? !roleCanCreate.value : (!detail.value || !detail.value.editable || !roleCanEdit.value)
+));
+const allowedRuleTypes = computed(() => {
+  if (!creating.value) return [];
+  return packageId.value.endsWith("_ELIG")
+    ? ["CONDITION", "LOGIC", "LIST_MATCH"]
+    : ["ROUTING"];
+});
 const canRollback = computed(() => !!detail.value && !!detail.value.editable && ROLLBACK_ROLES.has(roleId.value) && !!rule.value && Number(rule.value.revision) > 1);
 const readOnlyReason = computed(() => {
+  if (creating.value) return roleCanCreate.value ? "" : "当前角色「" + roleName.value + "」不能新建流动性规则；只有 R0/R1 可以新建";
   if (!detail.value) return "";
   const reasons = [];
   if (detail.value.readOnlyReason) reasons.push(detail.value.readOnlyReason);
@@ -60,7 +95,7 @@ const readOnlyReason = computed(() => {
   if (!reasons.length && !detail.value.editable) reasons.push("当前规则只读");
   return reasons.join("；");
 });
-const drawerTitle = computed(() => "流动性规则 · " + (props.ruleId || ""));
+const drawerTitle = computed(() => creating.value ? "新建流动性规则" : "流动性规则 · " + (props.ruleId || ""));
 const errors = computed(() => (validation.value && validation.value.errors) || []);
 const warnings = computed(() => (validation.value && validation.value.warnings) || []);
 const readiness = computed(() => {
@@ -139,10 +174,13 @@ function blankResult(routing) {
 }
 function blankForm() {
   return {
-    name: "", priority: 1, products: [], status: "ACTIVE", basis: "", description: "",
+    name: "", priority: 1, products: [], status: "DISABLED", ruleType: "CONDITION", basis: "", description: "",
     condition: { type: "group", op: "and", children: [] },
     result: { status: "", disposition: "", reasonCode: "", reason: "" }
   };
+}
+function defaultRuleType() {
+  return packageId.value.endsWith("_ELIG") ? "CONDITION" : "ROUTING";
 }
 function normalizeResult(result, routing) {
   const out = blankResult(routing);
@@ -220,18 +258,21 @@ function buildPayload() {
   if (rootSingle.value && condition && Array.isArray(condition.children) && condition.children.length === 1 && isSingleCondition(condition.children[0])) {
     condition = condition.children[0];
   }
-  return {
+  const payload = {
     version: props.version,
     jurisdiction: props.jurisdiction,
     name: String(form.value.name || "").trim(),
     priority: Number(form.value.priority),
     products: [...(form.value.products || [])],
     status: form.value.status,
+    ruleType: form.value.ruleType,
     basis: String(form.value.basis || "").trim(),
     description: String(form.value.description || ""),
     condition,
     result
   };
+  if (creating.value) payload.packageId = packageId.value;
+  return payload;
 }
 function applyDetail(data) {
   hydrating.value = true;
@@ -245,6 +286,7 @@ function applyDetail(data) {
     priority: Number(item.priority) || 1,
     products: [...(item.products || [])],
     status: item.status || "ACTIVE",
+    ruleType: item.ruleType || "CONDITION",
     basis: item.basis || "",
     description: item.description || "",
     condition: rootSingle.value ? { type: "group", op: "and", children: [condition] } : condition,
@@ -254,8 +296,30 @@ function applyDetail(data) {
   initialKey.value = JSON.stringify(buildPayload());
   nextTick(() => { hydrating.value = false; });
 }
+function applyBlank() {
+  hydrating.value = true;
+  const type = defaultRuleType();
+  detail.value = { editable: true, readOnlyReason: "", fieldReadiness: null, emptySemantics: null };
+  form.value = {
+    name: "",
+    priority: 1,
+    products: props.defaultProduct ? [props.defaultProduct] : [],
+    status: "DISABLED",
+    ruleType: type,
+    basis: "",
+    description: "",
+    condition: { type: "group", op: "and", children: [] },
+    result: blankResult(type === "ROUTING")
+  };
+  routeBy.value = "level";
+  rootSingle.value = false;
+  validation.value = null;
+  initialKey.value = JSON.stringify(buildPayload());
+  nextTick(() => { hydrating.value = false; });
+}
 async function load() {
-  if (!props.open || !props.ruleId) return;
+  if (!props.open) return;
+  if (!creating.value && !props.ruleId) return;
   const token = ++loadToken;
   loading.value = true;
   loadError.value = "";
@@ -267,13 +331,20 @@ async function load() {
   activeTab.value = "edit";
   revisionCount.value = 0;
   try {
-    const [ruleData, optionData] = await Promise.all([
-      fetchLiquidityRule(props.ruleId, props.jurisdiction, props.version),
-      fetchLiquidityRuleOptions(props.jurisdiction, props.version)
-    ]);
-    if (token !== loadToken) return;
-    options.value = optionData;
-    applyDetail(ruleData);
+    if (creating.value) {
+      const optionData = await fetchLiquidityRuleOptions(props.jurisdiction, props.version);
+      if (token !== loadToken) return;
+      options.value = optionData;
+      applyBlank();
+    } else {
+      const [ruleData, optionData] = await Promise.all([
+        fetchLiquidityRule(props.ruleId, props.jurisdiction, props.version),
+        fetchLiquidityRuleOptions(props.jurisdiction, props.version)
+      ]);
+      if (token !== loadToken) return;
+      options.value = optionData;
+      applyDetail(ruleData);
+    }
   } catch (err) {
     if (token !== loadToken) return;
     loadError.value = err && err.status === 403
@@ -306,6 +377,17 @@ async function save() {
   actionError.value = "";
   saveMessage.value = "";
   try {
+    if (creating.value) {
+      const created = await createLiquidityRule({
+        ...buildPayload(),
+        packageId: packageId.value,
+        ruleType: form.value.ruleType,
+        status: "DISABLED"
+      });
+      emit("saved", created);
+      emit("close");
+      return;
+    }
     const check = await validateLiquidityRule(props.ruleId, buildPayload(), props.jurisdiction, props.version);
     validation.value = check;
     if (!check.ok) {
@@ -328,6 +410,12 @@ async function save() {
   } finally {
     busy.value = false;
   }
+}
+function onRuleTypeChange() {
+  if (!creating.value) return;
+  form.value.result = blankResult(isRouting.value);
+  routeBy.value = "level";
+  touch();
 }
 async function requestClose() {
   if (dirty.value) {
@@ -378,7 +466,7 @@ watch(form, () => { touch(); }, { deep: true });
         <div class="lre-tags">
           <span class="tag accent">{{ rule.ruleTypeName || TYPE_LABEL[rule.ruleType] || rule.ruleType }}</span>
           <span class="tag" :class="rule.status === 'ACTIVE' ? 'green' : 'muted'">{{ STATUS_LABEL[rule.status] || rule.status }}</span>
-          <span class="tag muted">修订 {{ rule.revision }}</span>
+          <span v-if="rule.revision" class="tag muted">修订 {{ rule.revision }}</span>
         </div>
       </div>
 
@@ -388,8 +476,8 @@ watch(form, () => { touch(); }, { deep: true });
 
       <div class="lre-tabs" role="tablist" aria-label="规则查看与编辑">
         <button type="button" data-tab="edit" :class="{ on: activeTab === 'edit' }" @click="activeTab = 'edit'">编辑</button>
-        <button type="button" data-tab="trial" :class="{ on: activeTab === 'trial' }" @click="activeTab = 'trial'">试跑</button>
-        <button type="button" data-tab="history" :class="{ on: activeTab === 'history' }" @click="activeTab = 'history'">
+        <button v-if="!creating" type="button" data-tab="trial" :class="{ on: activeTab === 'trial' }" @click="activeTab = 'trial'">试跑</button>
+        <button v-if="!creating" type="button" data-tab="history" :class="{ on: activeTab === 'history' }" @click="activeTab = 'history'">
           修订历史<span v-if="revisionCount">（{{ revisionCount }}）</span>
         </button>
       </div>
@@ -413,7 +501,7 @@ watch(form, () => { touch(); }, { deep: true });
       <section class="lre-sec">
         <div class="lre-sec-head">
           <h4>1. 基本信息</h4>
-          <span>编号、规则包和当前修订号由服务端维护</span>
+          <span>{{ creating ? "编号由服务端按规则包前缀自动生成，保存后默认停用" : "编号、规则包和当前修订号由服务端维护" }}</span>
         </div>
         <dl v-if="readOnly" class="lre-kv">
           <div><dt>规则名称</dt><dd>{{ rule.name }}</dd></div>
@@ -435,17 +523,27 @@ watch(form, () => { touch(); }, { deep: true });
             <span>优先级 <b>*</b></span>
             <input v-model.number="form.priority" type="number" min="1" max="999" />
           </label>
-          <label class="lre-field">
+          <div v-if="canToggleStatus" class="lre-field">
             <span>启用状态</span>
             <select v-model="form.status">
               <option value="ACTIVE">启用</option>
               <option value="DISABLED">停用</option>
             </select>
-          </label>
+          </div>
+          <div v-else class="lre-field">
+            <span>启用状态</span>
+            <div class="lre-static">{{ creating ? "停用（新建默认）" : (STATUS_LABEL[rule.status] || rule.status) }}</div>
+          </div>
           <div class="lre-field">
             <span>规则编号</span>
             <div class="lre-static mono">{{ rule.ruleId }}</div>
           </div>
+          <label v-if="creating" class="lre-field">
+            <span>规则类型 <b>*</b></span>
+            <select v-model="form.ruleType" @change="onRuleTypeChange">
+              <option v-for="type in allowedRuleTypes" :key="type" :value="type">{{ TYPE_LABEL[type] }}</option>
+            </select>
+          </label>
           <div class="lre-field">
             <span>规则包</span>
             <div class="lre-static" :title="rule.packageName + ' · ' + rule.packageId">{{ rule.packageName }} · {{ rule.packageId }}</div>
@@ -648,8 +746,8 @@ watch(form, () => { touch(); }, { deep: true });
     <template #footer>
       <button type="button" class="btn sm" @click="requestClose">关闭</button>
       <template v-if="detail && !readOnly && activeTab === 'edit'">
-        <button type="button" class="btn sm" :disabled="busy" @click="runValidate">{{ busy ? "处理中…" : "校验" }}</button>
-        <button type="button" class="btn sm primary" :disabled="busy || !dirty" @click="save">保存</button>
+        <button v-if="!creating" type="button" class="btn sm" :disabled="busy" @click="runValidate">{{ busy ? "处理中…" : "校验" }}</button>
+        <button type="button" class="btn sm primary" :disabled="busy || !dirty" @click="save">{{ creating ? "保存新建" : "保存" }}</button>
       </template>
     </template>
   </Drawer>

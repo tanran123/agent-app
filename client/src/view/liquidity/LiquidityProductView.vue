@@ -5,7 +5,8 @@ import {
   deleteLiquidityField, deleteLiquidityFieldGroup, deleteLiquidityGroup, deleteLiquidityRuleScope,
   deleteLiquidityDictionary, deleteLiquidityDictionaryItem, fetchLiquidityProduct,
   saveLiquidityDictionary, saveLiquidityDictionaryItem, saveLiquidityField, saveLiquidityFieldGroup,
-  saveLiquidityGroup, saveLiquidityProduct, saveLiquidityRuleScope, validateLiquidityGroups
+  saveLiquidityGroup, saveLiquidityProduct, saveLiquidityRuleScope, setLiquidityRuleStatus,
+  validateLiquidityGroups
 } from "@/api/liquidity";
 import { useContext } from "@/composables/useContext";
 import Drawer from "@/components/Drawer.vue";
@@ -13,6 +14,7 @@ import ConditionBuilder from "@/components/ConditionBuilder.vue";
 import LiquidityRuleEditor from "@/components/LiquidityRuleEditor.vue";
 import LiquidityStandardDrawer from "@/components/LiquidityStandardDrawer.vue";
 import { askConfirm } from "@/utils/confirm";
+import { currentUser } from "@/utils/auth";
 
 const route = useRoute();
 const router = useRouter();
@@ -32,6 +34,8 @@ const ITEM_STATUS = { DONE: "已完成", PARTIAL: "部分完成", TODO: "待配�
 const ITEM_TONE = { DONE: "green", PARTIAL: "amber", TODO: "muted", ERROR: "red", NA: "muted" };
 const CONDITION_STATUS = { CONFIGURED: "已配置", TODO: "未配置", ERROR: "存在冲突" };
 const CONDITION_TONE = { CONFIGURED: "green", TODO: "muted", ERROR: "red" };
+const RULE_STATUS_LABEL = { ACTIVE: "启用", DISABLED: "已停用" };
+const RULE_MANAGE_ROLES = new Set(["R0", "R1"]);
 const DATA_TYPES = ["STRING", "INTEGER", "DECIMAL", "DATE", "BOOLEAN", "CURRENCY", "PERCENT"];
 const BUSINESS_TYPES = ["金额", "利率", "比例", "日期", "数量", "标识", "业务属性", "币种", "其他"];
 const VALUE_TYPES = ["FREE_TEXT", "CODE_DICT", "NUM_RANGE", "BOOLEAN", "DATE_RANGE"];
@@ -139,6 +143,18 @@ const previewScope = ref("");
 const previewRule = ref(null);
 const ruleEditorOpen = ref(false);
 const ruleEditorId = ref("");
+const ruleEditorMode = ref("edit");
+const ruleEditorPackage = ref(null);
+const ruleStatusFilter = ref("ALL");
+
+const roleId = computed(() => String((currentUser() || {}).roleId || ""));
+const versionStatus = computed(() => String((data.value && data.value.versionStatus) || ""));
+const canManageRules = computed(() => RULE_MANAGE_ROLES.has(roleId.value) && versionStatus.value === "draft");
+const rulesReadOnlyReason = computed(() => {
+  if (versionStatus.value && versionStatus.value !== "draft") return "当前版本已发布或不可编辑，规则只读；请复制为新草稿后再修改。";
+  if (!RULE_MANAGE_ROLES.has(roleId.value)) return "当前角色不能新建或停用规则；R0/R1 可以新建和停用。";
+  return "";
+});
 
 const scopeOptions = computed(() => {
   if (!product.value) return [];
@@ -179,22 +195,61 @@ const filteredFields = computed(() => {
 const selectedDictionary = computed(() => dictionaries.value.find((entry) => entry.code === selectedDictCode.value) || null);
 
 function openRuleEditor(rule) {
+  ruleEditorMode.value = "edit";
+  ruleEditorPackage.value = null;
   ruleEditorId.value = rule.id;
   ruleEditorOpen.value = true;
 }
-function onRuleSaved(saved) {
-  const item = saved && saved.rule;
-  if (!item || !data.value) return;
-  (data.value.rulePackages || []).forEach((pack) => {
-    const target = (pack.rules || []).find((rule) => rule.id === item.ruleId);
-    if (!target) return;
-    target.name = item.name;
-    target.priority = item.priority;
-    target.status = item.status;
-    target.condition = item.conditionText;
-    target.result = item.resultText;
-    target.revision = item.revision;
+function openCreateRule(pack) {
+  if (!canManageRules.value) return;
+  ruleEditorMode.value = "create";
+  ruleEditorPackage.value = {
+    packageId: pack.packageId,
+    packageName: pack.packageName,
+    side: pack.side,
+    sequence: pack.sequence,
+    stageLabel: pack.stageLabel
+  };
+  ruleEditorId.value = "";
+  ruleEditorOpen.value = true;
+}
+async function onRuleSaved() {
+  await load();
+}
+function ruleMatchesFilter(rule) {
+  if (ruleStatusFilter.value === "ALL") return true;
+  return rule.status === ruleStatusFilter.value;
+}
+function visiblePackRules(pack) {
+  return (pack.rules || []).filter(ruleMatchesFilter);
+}
+function packRuleCount(pack, status) {
+  return (pack.rules || []).filter((rule) => (status === "ALL" ? true : rule.status === status)).length;
+}
+async function toggleRuleStatus(rule) {
+  if (!canManageRules.value) return;
+  const next = rule.status === "DISABLED" ? "ACTIVE" : "DISABLED";
+  const message = next === "DISABLED"
+    ? `停用「${rule.id} ${rule.name}」？停用后该规则不参与试跑、发布快照和计算；记录、修订和审计保留，可随时重新启用。`
+    : `启用「${rule.id} ${rule.name}」？启用会写入新修订，并进入下一次发布校验。`;
+  const yes = await askConfirm(message, {
+    title: next === "DISABLED" ? "停用规则" : "启用规则",
+    confirmText: next === "DISABLED" ? "停用" : "启用",
+    danger: next === "DISABLED"
   });
+  if (!yes) return;
+  scopeError.value = "";
+  try {
+    await setLiquidityRuleStatus(rule.id, {
+      version: version.value,
+      jurisdiction: jurisdiction.value,
+      status: next,
+      baseRevision: rule.revision
+    });
+    await load();
+  } catch (err) {
+    scopeError.value = err && err.message ? err.message : "规则状态更新失败，请稍后重试。";
+  }
 }
 
 function blankBasic() {
@@ -1101,9 +1156,15 @@ onMounted(load);
           <h3>规则配置</h3>
           <span class="sub">维护产品或产品组与当前监管规则版本下规则包的适用关系。</span>
           <span class="spacer"></span>
+          <select v-model="ruleStatusFilter" style="width: auto; min-width: 110px" aria-label="规则状态筛选">
+            <option value="ALL">全部状态</option>
+            <option value="ACTIVE">启用</option>
+            <option value="DISABLED">已停用</option>
+          </select>
           <button type="button" class="btn sm" @click="goParams">清单与参数</button>
         </div>
       </div>
+      <p v-if="rulesReadOnlyReason" class="notice info">{{ rulesReadOnlyReason }}</p>
       <p v-if="!scopeOptions.length" class="notice warn">请先在「产品组」页签创建并启用产品组，再配置产品组级规则。</p>
       <div v-else class="lq-rules-layout">
         <aside class="panel lq-scope-nav">
@@ -1134,26 +1195,31 @@ onMounted(load);
             <div v-for="pack in scopePackages" :key="pack.packageId" class="panel" style="margin-bottom: 10px">
               <div class="panel-head">
                 <h3>{{ pack.packageName }}</h3>
-                <span class="sub mono">{{ pack.packageId }} · {{ pack.stageLabel }} · {{ pack.ruleCount }} 条规则</span>
+                <span class="sub mono">{{ pack.packageId }} · {{ pack.stageLabel }} · {{ pack.ruleCount }} 条规则（启用 {{ packRuleCount(pack, "ACTIVE") }} / 停用 {{ packRuleCount(pack, "DISABLED") }}）</span>
                 <span class="spacer"></span>
+                <button v-if="canManageRules" type="button" class="btn sm primary" @click="openCreateRule(pack)">＋ 新建规则</button>
                 <button type="button" class="btn sm danger" @click="removeScope(pack.packageId)">解除关联</button>
               </div>
               <div class="panel-body tight">
                 <table class="tbl">
-                  <thead><tr><th>规则编号</th><th>规则名称</th><th>类型</th><th class="num">优先级</th><th>输入变量</th><th>输出变量</th><th>适用</th><th class="num">操作</th></tr></thead>
+                  <thead><tr><th>规则编号</th><th>规则名称</th><th>类型</th><th class="num">优先级</th><th>输入变量</th><th>输出变量</th><th>状态</th><th>适用</th><th class="num">操作</th></tr></thead>
                   <tbody>
-                    <tr v-for="rule in pack.rules" :key="rule.id">
+                    <tr v-for="rule in visiblePackRules(pack)" :key="rule.id" :class="{ 'lq-rule-disabled': rule.status === 'DISABLED' }">
                       <td class="mono small">{{ rule.id }}</td>
                       <td>{{ rule.name }}</td>
                       <td class="small"><span class="lq-rule-type-text" :title="rule.ruleTypeName || rule.ruleType">{{ rule.ruleTypeName || rule.ruleType }}</span></td>
                       <td class="num mono">{{ rule.priority }}</td>
                       <td class="mono small">{{ (rule.inputs || []).join(", ") || "—" }}</td>
                       <td class="mono small">{{ (rule.outputs || []).join(", ") || "—" }}</td>
+                      <td><span class="tag" :class="rule.status === 'DISABLED' ? 'muted' : 'green'">{{ RULE_STATUS_LABEL[rule.status] || rule.status }}</span></td>
                       <td><span class="tag" :class="rule.applicable === false ? 'muted' : 'green'">{{ rule.applicable === false ? "本产品不适用" : "适用" }}</span></td>
                       <td class="num lq-row-actions">
                         <button type="button" class="btn sm" @click="openRuleEditor(rule)">{{ rule.conditionMode === "STRUCTURED" ? "编辑" : "查看" }}</button>
+                        <button v-if="canManageRules && rule.status !== 'DISABLED'" type="button" class="btn sm danger" @click="toggleRuleStatus(rule)">停用</button>
+                        <button v-if="canManageRules && rule.status === 'DISABLED'" type="button" class="btn sm" @click="toggleRuleStatus(rule)">启用</button>
                       </td>
                     </tr>
+                    <tr v-if="!visiblePackRules(pack).length"><td colspan="9" class="empty">当前筛选下没有规则。</td></tr>
                   </tbody>
                 </table>
               </div>
@@ -1533,7 +1599,10 @@ onMounted(load);
 
     <LiquidityRuleEditor
       :open="ruleEditorOpen"
+      :mode="ruleEditorMode"
       :rule-id="ruleEditorId"
+      :package-context="ruleEditorPackage"
+      :default-product="product ? product.code : ''"
       :jurisdiction="jurisdiction"
       :version="version"
       @close="ruleEditorOpen = false"
@@ -1688,6 +1757,8 @@ onMounted(load);
 .lq-fields-table .tag { padding: 0 5px; font-size: 9.5px; line-height: 1.6; }
 .lq-rule-type-text { display: inline-block; max-width: 118px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 .lq-row-actions { white-space: nowrap; }
+.lq-rule-disabled td { color: var(--muted); }
+.lq-rule-disabled td .btn { opacity: .85; }
 .lq-row-actions .btn.sm { padding: 1px 5px !important; font-size: 10.5px !important; margin-left: 0; line-height: 1.5; }
 .lq-row-actions .btn.sm + .btn.sm { margin-left: 3px; }
 @media (max-width: 1500px) {

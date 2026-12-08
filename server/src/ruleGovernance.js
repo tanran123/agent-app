@@ -540,7 +540,10 @@ export async function createRuleConfigSnapshot(ruleVersionId, actor = "", status
   push("product_catalog", "catalog", raw.products);
   if (raw.liquidity) {
     Object.entries(raw.liquidity).forEach(([table, rows]) => {
-      rows.forEach((item) => push(table, String(item.id == null ? item.code || item.dict_code || "" : item.id), item));
+      rows
+        // 停用规则不进入新快照；库内记录、修订和审计仍保留（回滚时单独保护）。
+        .filter((item) => table !== "liquidity_rule" || String(item.status || "ACTIVE").toUpperCase() !== "DISABLED")
+        .forEach((item) => push(table, String(item.id == null ? item.code || item.dict_code || "" : item.id), item));
     });
   }
 
@@ -806,11 +809,24 @@ export async function rollbackSnapshot(snapshotId, actor = "") {
       );
       const autoInc = new Set(autoIncRows[0].map((item) => item.TABLE_NAME));
       for (const table of LIQUIDITY_TABLES) {
+        // 快照不包含停用规则；回滚时保留这些行，避免把停用规则物理删掉。
+        let preserved = [];
+        if (table === "liquidity_rule") {
+          const snapshotIds = new Set(pick(table).map((item) => String(item.id)));
+          const [disabledRows] = await conn.query(
+            "SELECT * FROM liquidity_rule WHERE jurisdiction = ? AND rule_version = ? AND status = 'DISABLED'",
+            [snapshot.jurisdiction, snapshot.version]
+          );
+          preserved = disabledRows.filter((row) => !snapshotIds.has(String(row.id)));
+        }
         await conn.query(`DELETE FROM ${table} WHERE jurisdiction = ? AND rule_version = ?`, [snapshot.jurisdiction, snapshot.version]);
         for (const item of pick(table)) {
           const next = { ...item };
           if (autoInc.has(table)) delete next.id;
           await conn.query(`INSERT INTO ${table} SET ?`, [sqlRow(next)]);
+        }
+        for (const row of preserved) {
+          await conn.query(`INSERT INTO ${table} SET ?`, [sqlRow(row)]);
         }
       }
     }

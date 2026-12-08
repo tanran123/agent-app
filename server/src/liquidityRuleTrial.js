@@ -212,9 +212,19 @@ export async function trialLiquidityRule(ruleId, body = {}, actor = null) {
   const lists = new Map((paramsPayload.lists || []).map((item) => [item.id, item]));
   const params = new Map((paramsPayload.params || []).map((item) => [item.id, item.value]));
   const loaded = await loadSamples(rule, fields, body);
+  const disabled = String(rule.status || "ACTIVE").toUpperCase() === "DISABLED";
   const order = packageOrder(rules, rule);
   const index = order.findIndex((item) => item.id === rule.id);
-  const predecessors = index > 0 ? order.slice(0, index) : [];
+  // 停用规则不在 packageOrder 里；试跑时把它按「假设启用」放回优先级位置，
+  // 这样能预览启用后会被哪些更高优先级规则遮蔽，而不是静默当作未命中。
+  const predecessors = index > 0
+    ? order.slice(0, index)
+    : disabled
+      ? order.filter((item) => item.packageId === rule.packageId && (
+          (Number(item.priority) || 0) > (Number(rule.priority) || 0) ||
+          ((Number(item.priority) || 0) === (Number(rule.priority) || 0) && String(item.id).localeCompare(String(rule.id)) < 0)
+        ))
+      : [];
 
   const samples = loaded.samples.map((sample) => {
     const applicable = predecessors
@@ -278,6 +288,10 @@ export async function trialLiquidityRule(ruleId, body = {}, actor = null) {
       result: rule.resultJson,
       resultText: rule.result
     },
+    disabled,
+    disabledNotice: disabled
+      ? "该规则已停用；以下为假设启用后的试算结果，不代表当前生效口径。"
+      : "",
     appliedInCalculation: APPLIED_IN_CALCULATION,
     calculationNote: CALCULATION_NOTE,
     emptySemantics: EMPTY_SEMANTICS,

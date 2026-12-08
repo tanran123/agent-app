@@ -19,6 +19,31 @@ import {
 
 const EDIT_ROLES = new Set(["R0", "R1", "R2", "R3"]);
 const ROLLBACK_ROLES = new Set(["R0", "R1", "R4"]);
+// 一期：新建和启停只给 R0/R1；R2/R3 仍可编辑草稿规则，R4 只审批，R5 只读。
+const CREATE_ROLES = new Set(["R0", "R1"]);
+const TOGGLE_ROLES = new Set(["R0", "R1"]);
+const RULE_TYPE_NAMES = {
+  CONDITION: "条件判断",
+  LOGIC: "条件组合",
+  LIST_MATCH: "名单匹配",
+  ROUTING: "分类路由"
+};
+const PACKAGE_DEFAULT_TYPE = {
+  PKG_ASSET_ELIG: "CONDITION",
+  PKG_IN_ELIG: "CONDITION",
+  PKG_OUT_ELIG: "CONDITION",
+  PKG_ASSET_LEVEL: "ROUTING",
+  PKG_IN_CAT: "ROUTING",
+  PKG_OUT_CAT: "ROUTING"
+};
+const PACKAGE_RULE_PREFIX = {
+  PKG_ASSET_ELIG: "R_A",
+  PKG_IN_ELIG: "R_I",
+  PKG_OUT_ELIG: "R_O",
+  PKG_ASSET_LEVEL: "R_L_NEW",
+  PKG_IN_CAT: "R_C_NEW",
+  PKG_OUT_CAT: "R_C_NEW"
+};
 const RESULT_STATUSES = "DICT_LQ_RULE_STATUS";
 const RESULT_DISPOSITIONS = "DICT_LQ_RULE_DISPOSITION";
 const RESULT_REASONS = "DICT_LQ_REASON_CODE";
@@ -123,6 +148,52 @@ function assertRollback(actor, context) {
     throw fail(403, "当前角色不能回滚流动性规则");
   }
   assertRuleJurisdiction(actor, context);
+}
+
+function assertCreator(actor, context) {
+  if (!CREATE_ROLES.has(String(actor && actor.roleId))) {
+    throw fail(403, "当前角色不能新建流动性规则；只有 R0/R1 可以新建");
+  }
+  assertRuleJurisdiction(actor, context);
+}
+
+function assertToggler(actor, context) {
+  if (!TOGGLE_ROLES.has(String(actor && actor.roleId))) {
+    throw fail(403, "当前角色不能启用或停用流动性规则；只有 R0/R1 可以操作");
+  }
+  assertRuleJurisdiction(actor, context);
+}
+
+function slug(value) {
+  return String(value == null ? "" : value).replace(/[^A-Za-z0-9_.-]+/g, "-");
+}
+
+function uid(...parts) {
+  return ["liquidity", ...parts].map(slug).join("-");
+}
+
+function allowedTypesForPackage(packageId) {
+  if (PACKAGE_DEFAULT_TYPE[packageId]) {
+    return String(packageId).endsWith("_ELIG")
+      ? ["CONDITION", "LOGIC", "LIST_MATCH"]
+      : ["ROUTING"];
+  }
+  return Object.keys(RULE_TYPE_NAMES);
+}
+
+function nextRuleId(packageId, existingIds) {
+  const prefix = PACKAGE_RULE_PREFIX[packageId] || "R_NEW";
+  let max = 0;
+  existingIds.forEach((id) => {
+    if (!String(id).startsWith(prefix)) return;
+    const suffix = Number(String(id).slice(prefix.length));
+    if (Number.isFinite(suffix) && suffix > max) max = suffix;
+  });
+  for (let n = max + 1; n <= 999; n += 1) {
+    const candidate = prefix + String(n).padStart(3, "0");
+    if (!existingIds.has(candidate)) return candidate;
+  }
+  throw fail(409, "规则编号已用完，请先清理草稿规则");
 }
 
 function ruleSnapshot(row) {
@@ -473,12 +544,16 @@ async function applyUpdate({ context, row, next, actor, action, baseRevision }) 
           changed_fields_json, before_json, after_json, condition_hash_before, condition_hash_after)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
-        context.jurisdiction, context.version, row.rule_id, nextRevision, action, actor.username || "", nowText(),
+        context.jurisdiction, context.version, row.rule_id, nextRevision, action, String((actor && actor.username) || ""), nowText(),
         JSON.stringify(changedFields), JSON.stringify(before), JSON.stringify(after), hashOfRow(row), next.conditionHash
       ]
     );
+    const logAction = action === "ROLLBACK"
+      ? "回滚流动性规则"
+      : action === "DISABLE" ? "停用流动性规则"
+        : action === "ENABLE" ? "启用流动性规则" : "修改流动性规则";
     await insertLog(
-      conn, actor, action === "ROLLBACK" ? "回滚流动性规则" : "修改流动性规则", row.rule_id,
+      conn, actor, logAction, row.rule_id,
       "版本 " + context.version + "，修订 " + nextRevision + "，字段 " + (changedFields.join("、") || "无")
     );
     await conn.commit();
@@ -664,6 +739,11 @@ export async function saveLiquidityRule(ruleId, body = {}, actor) {
     throw fail(409, "存量文本兼容规则完全只读；需要先完成结构化迁移");
   }
   if (body.baseRevision == null || body.baseRevision === "") throw fail(400, "缺少 baseRevision，请刷新后再保存");
+  const currentStatus = upper(row.status || "ACTIVE");
+  const requestedStatus = upper(body.status || row.status || "ACTIVE");
+  if (requestedStatus !== currentStatus && !TOGGLE_ROLES.has(String(actor && actor.roleId))) {
+    throw fail(403, "当前角色不能启用或停用流动性规则；请由 R0/R1 操作");
+  }
   const result = validatePayload(context, row, body);
   if (result.errors.length) {
     const error = fail(400, "规则校验没通过：" + result.errors.slice(0, 5).join("；"));
@@ -671,11 +751,227 @@ export async function saveLiquidityRule(ruleId, body = {}, actor) {
     error.data = { errors: result.errors, warnings: result.warnings };
     throw error;
   }
+  const action = requestedStatus === currentStatus
+    ? "UPDATE"
+    : requestedStatus === "DISABLED" ? "DISABLE" : "ENABLE";
   await applyUpdate({
     context, row, next: result.next, actor,
-    action: "UPDATE", baseRevision: body.baseRevision
+    action, baseRevision: body.baseRevision
   });
   return getLiquidityRule(ruleId, { version: context.version, jurisdiction: context.jurisdiction });
+}
+
+export async function createLiquidityRule(body = {}, actor) {
+  await assertSchema("liquidityRule");
+  const context = await loadContext(await versionContext(body));
+  await assertWritable(context);
+  assertCreator(actor, context);
+
+  const packageId = text(body.packageId).trim();
+  if (!packageId) throw fail(400, "缺少规则包");
+  const packageRows = await query(
+    `SELECT package_id, package_name, side, sequence_no
+       FROM liquidity_rule
+      WHERE jurisdiction = ? AND rule_version = ? AND package_id = ?
+      ORDER BY priority DESC LIMIT 1`,
+    [context.jurisdiction, context.version, packageId]
+  );
+  if (!packageRows[0]) throw fail(400, "规则包 " + packageId + " 在当前版本不存在");
+  const packageScope = context.scopes.get(packageId);
+  if (!packageScope || !packageScope.size) {
+    throw fail(400, "规则包 " + packageId + " 还没有关联任何产品，不能新建规则");
+  }
+  const pack = packageRows[0];
+  const allowed = allowedTypesForPackage(packageId);
+  const ruleType = upper(body.ruleType) || PACKAGE_DEFAULT_TYPE[packageId] || "CONDITION";
+  if (!Object.prototype.hasOwnProperty.call(RULE_TYPE_NAMES, ruleType)) {
+    throw fail(400, "规则类型只能是 " + Object.keys(RULE_TYPE_NAMES).join(" / "));
+  }
+  if (!allowed.includes(ruleType)) {
+    throw fail(400, "规则包 " + packageId + " 只支持规则类型 " + allowed.join(" / "));
+  }
+
+  // 用一条伪规则复用已有的完整校验：包范围、名称、优先级、适用产品、条件、结果、依据。
+  const template = {
+    rule_id: "",
+    name: "",
+    package_id: packageId,
+    package_name: pack.package_name || packageId,
+    side: pack.side || "",
+    sequence_no: integer(pack.sequence_no),
+    priority: 0,
+    rule_type: ruleType,
+    rule_type_name: RULE_TYPE_NAMES[ruleType],
+    condition_mode: "STRUCTURED",
+    condition_json: null,
+    condition_text: "",
+    condition_hash: "",
+    result_json: null,
+    result_text: "",
+    basis: "",
+    description: "",
+    products_json: "[]",
+    status: "DISABLED",
+    revision: 1
+  };
+  const validation = validatePayload(context, template, { ...body, status: "DISABLED" });
+  if (validation.errors.length) {
+    const error = fail(400, "规则校验没通过：" + validation.errors.slice(0, 5).join("；"));
+    error.code = "RULE_VALIDATION_FAILED";
+    error.data = { errors: validation.errors, warnings: validation.warnings };
+    throw error;
+  }
+  const next = validation.next;
+  const requestedId = upper(body.ruleId);
+  if (requestedId && !/^R_[A-Z0-9_]+$/.test(requestedId)) {
+    throw fail(400, "规则编号只能使用大写字母、数字和下划线，并以 R_ 开头");
+  }
+
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const idRows = await query(
+      "SELECT rule_id FROM liquidity_rule WHERE jurisdiction = ? AND rule_version = ?",
+      [context.jurisdiction, context.version]
+    );
+    const existingIds = new Set(idRows.map((item) => String(item.rule_id)));
+    const ruleId = requestedId || nextRuleId(packageId, existingIds);
+    if (requestedId && existingIds.has(requestedId)) {
+      throw fail(409, "规则编号 " + requestedId + " 已存在");
+    }
+    const internalId = uid(context.jurisdiction, context.version, ruleId);
+    const revisionNo = 1;
+    const before = null;
+    const after = {
+      ...ruleSnapshot(template),
+      ruleId,
+      name: next.name,
+      priority: next.priority,
+      products: next.products,
+      conditionMode: "STRUCTURED",
+      conditionVersion: next.conditionVersion,
+      condition: next.condition,
+      conditionText: next.conditionText,
+      conditionHash: next.conditionHash,
+      result: next.result,
+      resultText: next.resultText,
+      basis: next.basis,
+      description: next.description,
+      status: "DISABLED",
+      revision: revisionNo
+    };
+    const changedFields = Object.keys(after).filter((key) => key !== "revision");
+    const conn = await pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [duplicate] = await conn.query(
+        "SELECT 1 FROM liquidity_rule WHERE id = ? OR (jurisdiction = ? AND rule_version = ? AND rule_id = ?) LIMIT 1",
+        [internalId, context.jurisdiction, context.version, ruleId]
+      );
+      if (duplicate.length) {
+        const duplicateError = new Error("DUPLICATE_RULE_ID");
+        duplicateError.code = "ER_DUP_ENTRY";
+        throw duplicateError;
+      }
+      await conn.query(
+        `INSERT INTO liquidity_rule
+           (id, jurisdiction, rule_version, rule_id, name, package_id, package_name, side,
+            sequence_no, priority, rule_type, rule_type_name, condition_text, condition_json,
+            condition_mode, condition_version, condition_hash, result_json, result_text,
+            basis, description, products_json, status, revision, updated_by, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'STRUCTURED', ?, ?, ?, ?, ?, ?, ?, 'DISABLED', ?, ?, ?)`,
+        [
+          internalId, context.jurisdiction, context.version, ruleId, next.name,
+          packageId, template.package_name, template.side, template.sequence_no,
+          next.priority, ruleType, RULE_TYPE_NAMES[ruleType],
+          next.conditionText, JSON.stringify(next.condition), next.conditionVersion,
+          next.conditionHash, JSON.stringify(next.result), next.resultText,
+          next.basis, next.description, JSON.stringify(next.products),
+          revisionNo, String((actor && actor.username) || ""), nowText()
+        ]
+      );
+      await conn.query(
+        `INSERT INTO liquidity_rule_revision
+           (jurisdiction, rule_version, rule_id, revision_no, action, actor, created_at,
+            changed_fields_json, before_json, after_json, condition_hash_before, condition_hash_after)
+         VALUES (?, ?, ?, ?, 'CREATE', ?, ?, ?, ?, ?, '', ?)`,
+        [
+          context.jurisdiction, context.version, ruleId, revisionNo, String((actor && actor.username) || ""), nowText(),
+          JSON.stringify(changedFields), before === null ? null : JSON.stringify(before),
+          JSON.stringify(after), next.conditionHash
+        ]
+      );
+      await insertLog(
+        conn, actor, "新建流动性规则", ruleId,
+        "版本 " + context.version + "，规则包 " + packageId + "，编号 " + ruleId + "，修订 " + revisionNo
+      );
+      await conn.commit();
+    } catch (error) {
+      await conn.rollback();
+      if (error && error.code === "ER_DUP_ENTRY" && !requestedId && attempt < 4) continue;
+      if (error && error.code === "ER_DUP_ENTRY") throw fail(409, "规则编号 " + ruleId + " 已被占用，请刷新后重试");
+      throw error;
+    } finally {
+      conn.release();
+    }
+    return getLiquidityRule(ruleId, { version: context.version, jurisdiction: context.jurisdiction }, actor);
+  }
+  throw fail(409, "规则编号生成冲突，请刷新后重试");
+}
+
+export async function setLiquidityRuleStatus(ruleId, body = {}, actor) {
+  await assertSchema("liquidityRule");
+  const context = await loadContext(await versionContext(body));
+  const row = await loadRule(context, ruleId);
+  await assertWritable(context);
+  assertToggler(actor, context);
+  const nextStatus = upper(body.status);
+  if (!["ACTIVE", "DISABLED"].includes(nextStatus)) throw fail(400, "status 只能是 ACTIVE / DISABLED");
+  if (body.baseRevision == null || body.baseRevision === "") throw fail(400, "缺少 baseRevision，请刷新后再操作");
+  const baseRevision = integer(body.baseRevision);
+  if (nextStatus === upper(row.status || "ACTIVE")) {
+    return getLiquidityRule(ruleId, { version: context.version, jurisdiction: context.jurisdiction }, actor);
+  }
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [locked] = await conn.query("SELECT * FROM liquidity_rule WHERE id = ? FOR UPDATE", [row.id]);
+    if (!locked[0]) throw fail(404, "没有这条流动性规则");
+    if (integer(locked[0].revision, 1) !== baseRevision) {
+      throw fail(409, "规则已被其他人修改，请刷新后再操作");
+    }
+    const nextRevision = baseRevision + 1;
+    const changed = await conn.query(
+      "UPDATE liquidity_rule SET status = ?, revision = revision + 1, updated_by = ?, updated_at = ? WHERE id = ? AND revision = ?",
+      [nextStatus, String((actor && actor.username) || ""), nowText(), row.id, baseRevision]
+    );
+    if (!changed[0] || Number(changed[0].affectedRows) !== 1) {
+      throw fail(409, "规则已被其他人修改，请刷新后再操作");
+    }
+    const before = ruleSnapshot(locked[0]);
+    const after = { ...before, status: nextStatus, revision: nextRevision };
+    const conditionHash = hashOfRow(locked[0]);
+    const action = nextStatus === "DISABLED" ? "DISABLE" : "ENABLE";
+    await conn.query(
+      `INSERT INTO liquidity_rule_revision
+         (jurisdiction, rule_version, rule_id, revision_no, action, actor, created_at,
+          changed_fields_json, before_json, after_json, condition_hash_before, condition_hash_after)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        context.jurisdiction, context.version, row.rule_id, nextRevision, action, String((actor && actor.username) || ""), nowText(),
+        JSON.stringify(["status"]), JSON.stringify(before), JSON.stringify(after), conditionHash, conditionHash
+      ]
+    );
+    await insertLog(
+      conn, actor, nextStatus === "DISABLED" ? "停用流动性规则" : "启用流动性规则", row.rule_id,
+      "版本 " + context.version + "，修订 " + nextRevision + "，规则包 " + (row.package_id || "")
+    );
+    await conn.commit();
+  } catch (error) {
+    await conn.rollback();
+    throw error;
+  } finally {
+    conn.release();
+  }
+  return getLiquidityRule(ruleId, { version: context.version, jurisdiction: context.jurisdiction }, actor);
 }
 
 export async function liquidityRuleRevisions(ruleId, params = {}, actor = null) {

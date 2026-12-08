@@ -739,9 +739,14 @@ export async function getLiquidityProduct(code, params = {}, actor = null) {
   const row = ctx.productRows.find((item) => item.code === code);
   if (!row) throw fail(404, "没有找到这个流动性产品");
   const context = productContext(ctx, row);
+  const versionRows = await query(
+    "SELECT status FROM rule_version WHERE jurisdiction = ? AND version = ? LIMIT 1",
+    [jurisdiction, version]
+  );
   return {
     jurisdiction,
     version,
+    versionStatus: versionRows.length ? versionRows[0].status : "",
     product: productOut(row, context),
     appliedInCalculation: APPLIED_IN_CALCULATION,
     calculationNote: CALCULATION_NOTE,

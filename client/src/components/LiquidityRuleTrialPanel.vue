@@ -119,6 +119,9 @@ onMounted(runTrial);
     <div v-if="loading && !result" class="lrt-loading">正在按样本逐条判断…</div>
 
     <template v-if="result">
+      <p v-if="result.disabled" class="notice warn lre-notice">
+        <b>已停用：</b>{{ result.disabledNotice }}
+      </p>
       <div class="lrt-result-head">
         <div class="lrt-source-result">
           <span class="tag" :class="result.sampleSource === 'HQLA_RECORD' ? 'green' : 'accent'">

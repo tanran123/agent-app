@@ -120,6 +120,12 @@ export const fetchLiquidityRule = (ruleId, jurisdiction, version) =>
 export const fetchLiquidityRuleOptions = (jurisdiction, version) =>
   request.get('/liquidity/rules/options', { params: params(jurisdiction, version) })
 
+export const createLiquidityRule = (body) =>
+  request.post('/liquidity/rules', body)
+
+export const setLiquidityRuleStatus = (ruleId, body) =>
+  request.post('/liquidity/rules/' + encodeURIComponent(ruleId) + '/status', body)
+
 export const validateLiquidityRule = (ruleId, body, jurisdiction, version) =>
   request.post('/liquidity/rules/' + encodeURIComponent(ruleId) + '/validate', body, {
     params: params(jurisdiction, version)
