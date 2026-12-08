@@ -7,7 +7,9 @@ export const confirmState = reactive({
   message: "",
   confirmText: "确定",
   cancelText: "取消",
-  danger: false
+  danger: false,
+  items: [],
+  itemsLabel: "查看明细"
 });
 
 let pending = null;
@@ -21,6 +23,8 @@ export function askConfirm(message, options) {
   confirmState.confirmText = extra.confirmText || "确定";
   confirmState.cancelText = extra.cancelText || "取消";
   confirmState.danger = !!extra.danger;
+  confirmState.items = Array.isArray(extra.items) ? extra.items.slice() : [];
+  confirmState.itemsLabel = extra.itemsLabel || "查看明细";
   confirmState.open = true;
   return new Promise((resolve) => {
     pending = (value) => {

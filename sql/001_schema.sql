@@ -322,6 +322,7 @@ CREATE TABLE rule_config_snapshot (
   version VARCHAR(40) NOT NULL DEFAULT '',
   snapshot_no INT NOT NULL DEFAULT 1,
   config_hash CHAR(64) NOT NULL DEFAULT '',
+  excluded_rules_json JSON NULL,
   status VARCHAR(16) NOT NULL DEFAULT 'PUBLISHED',
   created_by VARCHAR(64) NOT NULL DEFAULT '',
   created_at VARCHAR(32) NOT NULL,

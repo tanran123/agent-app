@@ -36,6 +36,12 @@ watch(() => confirmState.open, (open) => {
         </div>
         <div class="modal-body">
           <p class="lead">{{ confirmState.message }}</p>
+          <details v-if="confirmState.items.length" class="confirm-items">
+            <summary>{{ confirmState.itemsLabel }}（{{ confirmState.items.length }}）</summary>
+            <ul>
+              <li v-for="item in confirmState.items" :key="item">{{ item }}</li>
+            </ul>
+          </details>
         </div>
         <div class="modal-foot">
           <button type="button" class="btn" @click="settleConfirm(false)">{{ confirmState.cancelText }}</button>
@@ -45,3 +51,9 @@ watch(() => confirmState.open, (open) => {
     </div>
   </Teleport>
 </template>
+
+<style scoped>
+.confirm-items { margin-top: 12px; font-size: 12.5px; color: #555; }
+.confirm-items summary { cursor: pointer; color: var(--dl-green-ink); font-weight: 600; }
+.confirm-items ul { margin: 8px 0 0; padding-left: 18px; max-height: 220px; overflow: auto; line-height: 1.7; }
+</style>

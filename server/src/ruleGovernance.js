@@ -70,6 +70,26 @@ function jsonText(value) {
   return typeof value === "string" ? value : JSON.stringify(value);
 }
 
+/** 当前版本里已停用、不会进入本次发布快照的流动性规则。只做展示与留痕，不参与判定。 */
+function disabledLiquidityRules(raw) {
+  const rows = (raw && raw.liquidity && raw.liquidity.liquidity_rule) || [];
+  return rows
+    .filter((item) => String(item.status || "ACTIVE").trim().toUpperCase() === "DISABLED")
+    .map((item) => ({
+      ruleId: String(item.rule_id || ""),
+      name: String(item.name || ""),
+      packageId: String(item.package_id || ""),
+      packageName: String(item.package_name || "")
+    }))
+    .sort((left, right) => left.ruleId.localeCompare(right.ruleId));
+}
+
+function publishExclusionNote(excludedRules) {
+  if (!excludedRules.length) return "本次发布未排除已停用流动性规则";
+  const ids = excludedRules.map((item) => item.ruleId).join("、");
+  return ("本次发布排除 " + excludedRules.length + " 条已停用流动性规则：" + ids).slice(0, 255);
+}
+
 function sqlRow(row) {
   const out = {};
   Object.entries(row || {}).forEach(([key, value]) => {
@@ -482,11 +502,36 @@ export async function ruleVersionOverview(id) {
   await applyEadValidation(state, row);
   const [snapshots, latestRevision] = await Promise.all([
     query(
-      "SELECT id, snapshot_no, status, config_hash, created_by, created_at FROM rule_config_snapshot WHERE rule_version_id = ? ORDER BY snapshot_no DESC",
+      "SELECT id, snapshot_no, status, config_hash, excluded_rules_json, created_by, created_at FROM rule_config_snapshot WHERE rule_version_id = ? ORDER BY snapshot_no DESC",
       [id]
     ),
     query("SELECT MAX(revision) AS revision FROM config_revision WHERE rule_version_id = ?", [id])
   ]);
+  const snapshotRows = snapshots.map((item) => ({
+    ...item,
+    excludedRules: documentOf(item.excluded_rules_json)
+  }));
+  const publishedSnapshot = row.published_snapshot_id
+    ? snapshotRows.find((item) => String(item.id) === String(row.published_snapshot_id))
+    : null;
+  const draftExclusions = disabledLiquidityRules(raw);
+  const publishExclusions = row.status === "published"
+    ? {
+        source: "snapshot",
+        snapshotId: row.published_snapshot_id || "",
+        recorded: !!(publishedSnapshot && publishedSnapshot.excluded_rules_json != null),
+        count: publishedSnapshot && publishedSnapshot.excluded_rules_json != null
+          ? (publishedSnapshot.excludedRules || []).length
+          : null,
+        rules: (publishedSnapshot && publishedSnapshot.excludedRules) || []
+      }
+    : {
+        source: "draft",
+        snapshotId: "",
+        recorded: false,
+        count: draftExclusions.length,
+        rules: draftExclusions
+      };
   return {
     version: {
       ...presentVersion(row),
@@ -513,7 +558,8 @@ export async function ruleVersionOverview(id) {
       clauses: raw.clauses.length,
       liquidityProducts: ((raw.liquidity && raw.liquidity.liquidity_product) || []).length
     },
-    snapshots,
+    snapshots: snapshotRows,
+    publishExclusions,
     revision: Number(latestRevision[0] && latestRevision[0].revision) || 0,
     appliedInCalculation: APPLIED_IN_CALCULATION,
     calculationNote: CALCULATION_NOTE
@@ -548,6 +594,8 @@ export async function createRuleConfigSnapshot(ruleVersionId, actor = "", status
   }
 
   const configHash = hashOf(items.map((item) => ({ type: item.objectType, key: item.objectKey, hash: item.hash })));
+  // 停用规则不进快照；把被排除的清单写进快照元数据，发布时和事后都可追溯。
+  const excludedRules = disabledLiquidityRules(raw);
   const previous = await query(
     "SELECT MAX(snapshot_no) AS no FROM rule_config_snapshot WHERE rule_version_id = ?",
     [ruleVersionId]
@@ -559,9 +607,10 @@ export async function createRuleConfigSnapshot(ruleVersionId, actor = "", status
     await conn.beginTransaction();
     await conn.query(
       `INSERT INTO rule_config_snapshot
-         (id, rule_version_id, jurisdiction, framework, version, snapshot_no, config_hash, status, created_by, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, ruleVersionId, row.jurisdiction, row.framework || "CAR", row.version, snapshotNo, configHash, status, actor, nowText()]
+         (id, rule_version_id, jurisdiction, framework, version, snapshot_no, config_hash, excluded_rules_json, status, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, ruleVersionId, row.jurisdiction, row.framework || "CAR", row.version, snapshotNo, configHash,
+        JSON.stringify(excludedRules), status, actor, nowText()]
     );
     for (const item of items) {
       await conn.query(
@@ -580,9 +629,12 @@ export async function createRuleConfigSnapshot(ruleVersionId, actor = "", status
   }
   await recordRevision({
     ruleVersionId, objectType: "rule_config_snapshot", objectKey: id, action: "SNAPSHOT",
-    after: { snapshotNo, configHash, status }, actor
+    after: { snapshotNo, configHash, status, excludedRules }, actor
   });
-  return { id, snapshotNo, configHash, status, appliedInCalculation: APPLIED_IN_CALCULATION, calculationNote: CALCULATION_NOTE };
+  return {
+    id, snapshotNo, configHash, status, excludedRules,
+    appliedInCalculation: APPLIED_IN_CALCULATION, calculationNote: CALCULATION_NOTE
+  };
 }
 
 export async function publishRuleVersion(id, actor = "") {
@@ -602,8 +654,14 @@ export async function publishRuleVersion(id, actor = "") {
   clearExposureCache(id);
   await recordRevision({
     ruleVersionId: id, objectType: "rule_version", objectKey: id, action: "PUBLISH",
-    before: { status: row.status }, after: { status: "published", snapshotId: snapshot.id }, actor
+    before: { status: row.status },
+    after: { status: "published", snapshotId: snapshot.id, excludedRules: snapshot.excludedRules || [] },
+    actor
   });
+  await query(
+    "INSERT INTO operation_log (at, actor, action, target, note) VALUES (?, ?, ?, ?, ?)",
+    [now, actor, "发布监管规则版本", id, publishExclusionNote(snapshot.excludedRules || [])]
+  );
   return { ...(await ruleVersionOverview(id)), snapshot };
 }
 
@@ -869,6 +927,7 @@ export async function getRuleSnapshot(snapshotId, includeItems = true) {
   const snapshot = await snapshotById(snapshotId);
   return {
     ...snapshot,
+    excludedRules: documentOf(snapshot.excluded_rules_json),
     items: includeItems ? await snapshotItems(snapshotId) : undefined,
     appliedInCalculation: APPLIED_IN_CALCULATION,
     calculationNote: CALCULATION_NOTE

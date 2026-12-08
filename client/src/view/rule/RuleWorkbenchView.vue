@@ -26,6 +26,7 @@ const form = ref(blankForm());
 const formError = ref("");
 const saving = ref(false);
 const validation = ref(null);
+const overview = ref(null);
 const validationAt = ref("");
 const detailOpen = ref(false);
 const statusLabels = { draft: "草稿", published: "已发布", superseded: "已被取代", disabled: "已停用" };
@@ -144,9 +145,10 @@ async function saveForm(status) {
 
 async function load() {
   if (isNew.value) return null;
-  const overview = await fetchRuleVersionOverview(route.params.id);
-  validation.value = overview.validation;
-  return overview;
+  const data = await fetchRuleVersionOverview(route.params.id);
+  overview.value = data;
+  validation.value = data.validation;
+  return data;
 }
 
 function scopeTo(row) {
@@ -175,6 +177,7 @@ async function reload() {
 /** 发布/撤回接口已经返回最新概览；先写入页面，避免等待二次加载时状态还是旧的。 */
 function applyOverview(next) {
   if (!next || !next.version) return;
+  overview.value = next;
   if (next.validation) validation.value = next.validation;
   if (view.value && typeof view.value.setData === "function") view.value.setData(next);
 }
@@ -218,8 +221,16 @@ async function runWithdraw() {
 }
 
 async function runPublish() {
-  const yes = await askConfirm("发布后当前版本只读，并生成正式配置快照。", {
-    title: "发布版本", confirmText: "发布"
+  // 发布前把“这次会排除哪些停用规则”说清楚，避免静默改变口径。
+  const exclusions = (overview.value && overview.value.publishExclusions) || { count: 0, rules: [] };
+  const excludedCount = Number(exclusions.count) || 0;
+  const excludedItems = (exclusions.rules || []).map((rule) => (rule.ruleId + " " + rule.name).trim());
+  const exclusionText = excludedCount
+    ? "本次发布将排除 " + excludedCount + " 条已停用规则；这些规则不会进入新快照，已发布的历史快照不受影响。"
+    : "本次发布没有需要排除的已停用规则。";
+  const yes = await askConfirm("发布后当前版本只读，并生成正式配置快照。" + exclusionText, {
+    title: "发布版本", confirmText: "发布",
+    items: excludedItems, itemsLabel: "查看将被排除的停用规则"
   });
   if (!yes) return;
   busy.value = true;
@@ -229,7 +240,10 @@ async function runPublish() {
     editing.value = false;
     applyOverview(result);
     await loadBootstrap();
-    message.value = "已发布，正式配置快照已生成";
+    const excluded = Number(result && result.publishExclusions && result.publishExclusions.count) || 0;
+    message.value = excluded
+      ? "已发布，正式配置快照已生成；本次发布排除 " + excluded + " 条已停用规则"
+      : "已发布，正式配置快照已生成；本次发布未排除已停用规则";
     await reload();
     applyOverview(result);
   } catch (err) {
@@ -311,6 +325,29 @@ async function runPublish() {
               </div>
             </header>
             <p class="wb-subtitle">资本充足率和流动性两大监管支柱模块统一在同一版本内维护、校验与发布快照。</p>
+
+            <div v-if="data.publishExclusions" class="wb-exclusions">
+              <b v-if="data.publishExclusions.source === 'snapshot' && data.publishExclusions.recorded">
+                本版本发布时排除了 {{ data.publishExclusions.count }} 条已停用规则
+              </b>
+              <b v-else-if="data.publishExclusions.source === 'snapshot'">
+                该版本发布时未记录停用规则排除清单（早于本次改造）
+              </b>
+              <b v-else-if="data.publishExclusions.count">
+                本次发布将排除 {{ data.publishExclusions.count }} 条已停用规则
+              </b>
+              <b v-else>当前没有已停用规则，发布不会排除任何规则</b>
+              <span v-if="data.publishExclusions.snapshotId" class="wb-mono">{{ data.publishExclusions.snapshotId }}</span>
+              <details v-if="data.publishExclusions.count">
+                <summary>查看规则编号与名称</summary>
+                <ul>
+                  <li v-for="rule in data.publishExclusions.rules" :key="rule.ruleId">
+                    <b>{{ rule.ruleId }}</b> {{ rule.name }}
+                    <span v-if="rule.packageName"> · {{ rule.packageName }}</span>
+                  </li>
+                </ul>
+              </details>
+            </div>
 
             <div v-if="detailOpen" class="wb-detail">
               <div><span>司法管辖区</span><b>{{ jurisdictionLabel(data.version.jurisdiction) }}</b></div>
@@ -462,6 +499,16 @@ async function runPublish() {
 .wb-gov-grid b { display: block; margin-top: 6px; font-size: 13.5px; font-weight: 600; color: #1a1a1a; }
 .wb-gov-grid em { font-style: normal; font-size: 11.5px; font-weight: 400; color: #888; }
 .wb-mono { font-family: var(--mono); font-size: 11.5px; }
+
+.wb-exclusions {
+  margin: 0 0 16px; padding: 11px 14px; border: 1px solid #e6e6e6; border-left: 3px solid #b58a2b;
+  background: #fffaf0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 12px; font-size: 12.5px;
+}
+.wb-exclusions > b { color: #6b4f12; }
+.wb-exclusions details { flex-basis: 100%; }
+.wb-exclusions summary { cursor: pointer; color: var(--dl-green-ink); font-weight: 600; }
+.wb-exclusions ul { margin: 8px 0 0; padding-left: 18px; max-height: 220px; overflow: auto; line-height: 1.7; color: #555; }
+.wb-exclusions li b { color: #1a1a1a; }
 
 .wb-issues { margin-top: 18px; padding-top: 14px; border-top: 1px solid #ececec; }
 .wb-issues-head { font-size: 12px; font-weight: 700; color: var(--wb-red); margin-bottom: 8px; }
