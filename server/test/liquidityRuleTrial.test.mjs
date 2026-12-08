@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { trialStateFor } from "../src/liquidityRuleTrialState.js";
+import { trialStateFor } from "../src/liquidityRuleEvaluator.js";
 
 test("四态：命中", () => assert.equal(trialStateFor({ ok: true, leaves: [] }).state, "HIT"));
 test("四态：条件不成立", () => {

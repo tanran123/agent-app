@@ -12,9 +12,9 @@ import { assertJurisdiction } from "./access.js";
 import { APPLIED_IN_CALCULATION, CALCULATION_NOTE } from "./liquidityCalculation.js";
 import { parseConditionText, parseJson, renderConditionText } from "./liquidityRuleModel.js";
 import {
-  EMPTY_REASON, EMPTY_SEMANTICS, emptyReason, isEmptyValue
+  EMPTY_REASON, EMPTY_SEMANTICS, emptyReason
 } from "./liquidityRuleValues.js";
-import { TRIAL_STATE_LABEL as STATE_LABEL, trialStateFor as stateFor } from "./liquidityRuleTrialState.js";
+import { TRIAL_STATE_LABEL as STATE_LABEL, evaluateRuleState } from "./liquidityRuleEvaluator.js";
 import { liquidityParams, liquidityRules } from "./liquidity.js";
 
 const BUILTIN_SAMPLES = {
@@ -67,15 +67,6 @@ function conditionFields(node, out = []) {
   if (name && !out.includes(name)) out.push(name);
   return out;
 }
-function listValues(list, field) {
-  return ((list && list.items) || []).map((item) => {
-    if (item && Object.prototype.hasOwnProperty.call(item, field)) return item[field];
-    if (item && Object.prototype.hasOwnProperty.call(item, "code")) return item.code;
-    if (item && Object.prototype.hasOwnProperty.call(item, "value")) return item.value;
-    if (item && Object.prototype.hasOwnProperty.call(item, "id")) return item.id;
-    return "";
-  }).filter((value) => value !== "" && value != null);
-}
 function mappingFor(mappingRows, datasetId, productCode) {
   const key = datasetId + "|" + productCode;
   return mappingRows.get(key) || {};
@@ -106,100 +97,6 @@ function fieldsFromSample(sample, fields) {
   return out;
 }
 
-function scalarEqual(actual, expected) {
-  if (typeof expected === "boolean") {
-    if (actual === true || actual === false) return actual === expected;
-    return String(actual).trim().toLowerCase() === String(expected);
-  }
-  if (typeof expected === "number") {
-    if (actual === "" || actual == null) return false;
-    return Number(actual) === expected;
-  }
-  if (expected == null) return actual == null;
-  return String(actual) === String(expected);
-}
-function compare(actual, expected, operator) {
-  const a = Number(actual);
-  const b = Number(expected);
-  if (Number.isNaN(a) || Number.isNaN(b)) return false;
-  if (operator === "gt") return a > b;
-  if (operator === "gte") return a >= b;
-  if (operator === "lt") return a < b;
-  if (operator === "lte") return a <= b;
-  return false;
-}
-function fieldEntry(fields, key) {
-  return fields[key] || { present: false, value: undefined, mapped: false, source: "", reason: "NO_MAPPING" };
-}
-function evaluateNode(node, fields, options = {}) {
-  const lists = options.lists || new Map();
-  const params = options.params || new Map();
-  if (!node || typeof node !== "object") return { ok: false, leaves: [] };
-  if (Array.isArray(node.children)) {
-    const children = node.children.map((child) => evaluateNode(child, fields, options));
-    const ok = node.op === "or" ? children.some((child) => child.ok) : children.every((child) => child.ok);
-    return { ok, leaves: children.flatMap((child) => child.leaves) };
-  }
-  const key = node.field || node.paramId;
-  let entry;
-  if (node.paramId) {
-    const value = params.get(String(node.paramId));
-    entry = { present: value !== undefined, value, mapped: true, source: "PARAM", reason: value === undefined ? EMPTY_REASON.MISSING : EMPTY_REASON.HAS_VALUE };
-  } else {
-    entry = fieldEntry(fields, key);
-  }
-  const empty = isEmptyValue(entry.value, entry.present);
-  const leaf = {
-    field: node.field || node.paramId || "",
-    operator: node.operator || "",
-    expected: node.operator === "in_list" ? `名单 ${node.listId || ""}` : (Array.isArray(node.value) ? node.value : node.value),
-    actual: entry.present ? entry.value : undefined,
-    present: entry.present,
-    mapped: !!entry.mapped,
-    emptyReason: entry.reason || emptyReason(entry.value, entry.present),
-    ok: false,
-    missing: false,
-    referenceError: ""
-  };
-  if (node.operator === "is_null") {
-    leaf.ok = empty;
-    return { ok: leaf.ok, leaves: [leaf] };
-  }
-  if (node.operator === "is_not_null") {
-    leaf.ok = !empty;
-    leaf.missing = empty;
-    return { ok: leaf.ok, leaves: [leaf] };
-  }
-  if (empty) {
-    leaf.missing = true;
-    return { ok: false, leaves: [leaf] };
-  }
-  if (node.operator === "eq") leaf.ok = scalarEqual(entry.value, node.value);
-  else if (node.operator === "neq") leaf.ok = !scalarEqual(entry.value, node.value);
-  else if (node.operator === "gt" || node.operator === "gte" || node.operator === "lt" || node.operator === "lte") {
-    leaf.ok = compare(entry.value, node.value, node.operator);
-  } else if (node.operator === "in") {
-    leaf.ok = (node.value || []).some((value) => scalarEqual(entry.value, value));
-  } else if (node.operator === "not_in") {
-    leaf.ok = !(node.value || []).some((value) => scalarEqual(entry.value, value));
-  } else if (node.operator === "in_list") {
-    const list = lists.get(String(node.listId || ""));
-    if (!list) {
-      leaf.referenceError = "名单 " + (node.listId || "") + " 不存在";
-      leaf.ok = false;
-    } else {
-      leaf.ok = listValues(list, node.field).some((value) => scalarEqual(entry.value, value));
-    }
-  } else if (node.operator === "contains") {
-    leaf.ok = String(entry.value).includes(String(node.value));
-  } else if (node.operator === "not_contains") {
-    leaf.ok = !String(entry.value).includes(String(node.value));
-  } else {
-    leaf.referenceError = "不支持的运算符 " + (node.operator || "");
-    leaf.ok = false;
-  }
-  return { ok: leaf.ok, leaves: [leaf] };
-}
 function conditionForRule(rule) {
   if (rule.conditionMode === "STRUCTURED") {
     if (rule.condition && typeof rule.condition === "object") return { ok: true, condition: rule.condition };
@@ -317,25 +214,22 @@ export async function trialLiquidityRule(ruleId, body = {}, actor = null) {
   const predecessors = index > 0 ? order.slice(0, index) : [];
 
   const samples = loaded.samples.map((sample) => {
-    const evaluation = evaluateNode(condition, sample.fields, { lists, params });
-    let shadowedBy = null;
-    let shadowUnknown = [];
-    if (evaluation.ok) {
-      for (const previous of predecessors) {
-        if (!(previous.products || []).includes(sample.productCode)) continue;
+    const applicable = predecessors
+      .filter((previous) => (previous.products || []).includes(sample.productCode))
+      .map((previous) => {
         const parsed = conditionForRule(previous);
-        if (!parsed.ok) {
-          shadowUnknown.push({ ruleId: previous.id, error: parsed.error });
-          continue;
-        }
-        const previousEval = evaluateNode(parsed.condition, sample.fields, { lists, params });
-        if (previousEval.ok) {
-          shadowedBy = { ruleId: previous.id, priority: previous.priority };
-          break;
-        }
-      }
-    }
-    const result = stateFor(evaluation, shadowedBy);
+        return parsed.ok
+          ? { id: previous.id, priority: previous.priority, condition: parsed.condition }
+          : { id: previous.id, priority: previous.priority, error: parsed.error };
+      });
+    const result = evaluateRuleState({
+      condition,
+      facts: sample.fields,
+      lists,
+      params,
+      predecessors: applicable
+    });
+    const { shadowedBy, shadowUnknown } = result;
     const fieldStates = Object.fromEntries(fields.map((field) => {
       const entry = sample.fields[field];
       if (!entry || !entry.mapped) return [field, { state: "UNMAPPED", reason: entry ? entry.reason : "NO_MAPPING", mapped: false }];
@@ -352,7 +246,7 @@ export async function trialLiquidityRule(ruleId, body = {}, actor = null) {
       shadowUnknown,
       trace: {
         conditionText: renderConditionText(condition),
-        leaves: evaluation.leaves.map((leaf) => ({
+        leaves: result.leaves.map((leaf) => ({
           field: leaf.field,
           operator: leaf.operator,
           ok: leaf.ok,
