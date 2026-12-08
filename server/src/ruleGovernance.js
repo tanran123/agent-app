@@ -566,8 +566,28 @@ export async function ruleVersionOverview(id) {
   };
 }
 
-export async function createRuleConfigSnapshot(ruleVersionId, actor = "", status = "PUBLISHED") {
-  const row = await versionRow(ruleVersionId);
+/** 事务执行器：发布/撤回的写入必须同进同退，避免“快照已生成、版本状态没更新”的半成品。 */
+async function withTransaction(fn) {
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const q = async (sql, params) => {
+      const [rows] = await conn.query(sql, params);
+      return rows;
+    };
+    const result = await fn(q);
+    await conn.commit();
+    return result;
+  } catch (err) {
+    try { await conn.rollback(); } catch { /* 连接已断开时回滚也会失败，保留原始错误 */ }
+    throw err;
+  } finally {
+    conn.release();
+  }
+}
+
+/** 把整版配置拆成快照条目。只读，放在事务外执行，缩短事务持有时间。 */
+async function buildSnapshotItems(row) {
   const raw = await rawConfig(row);
   const items = [];
   const push = (objectType, key, content) => {
@@ -592,100 +612,224 @@ export async function createRuleConfigSnapshot(ruleVersionId, actor = "", status
         .forEach((item) => push(table, String(item.id == null ? item.code || item.dict_code || "" : item.id), item));
     });
   }
-
   const configHash = hashOf(items.map((item) => ({ type: item.objectType, key: item.objectKey, hash: item.hash })));
-  // 停用规则不进快照；把被排除的清单写进快照元数据，发布时和事后都可追溯。
   const excludedRules = disabledLiquidityRules(raw);
-  const previous = await query(
+  return { items, configHash, excludedRules };
+}
+
+const SNAPSHOT_ITEM_BATCH_ROWS = 100;
+const SNAPSHOT_ITEM_BATCH_BYTES = 512 * 1024;
+const VERSION_STATUS_TEXT = { draft: "草稿", published: "已发布", superseded: "已被取代", disabled: "已停用" };
+
+/** 快照条目分批多行插入：近千条逐行写要二十多秒，这段时间进程一重启就留下半成品发布。 */
+async function insertSnapshotItems(q, snapshotId, items) {
+  let batch = [];
+  let bytes = 0;
+  const flush = async () => {
+    if (!batch.length) return;
+    const placeholders = batch.map(() => "(?, ?, ?, ?, ?)").join(", ");
+    await q(
+      `INSERT INTO rule_config_snapshot_item
+         (snapshot_id, object_type, object_key, content_json, content_hash)
+       VALUES ${placeholders}`,
+      batch.flat()
+    );
+    batch = [];
+    bytes = 0;
+  };
+  for (const item of items) {
+    const content = JSON.stringify(item.content);
+    batch.push([snapshotId, item.objectType, item.objectKey, content, item.hash]);
+    bytes += content.length + String(item.objectKey).length + 64;
+    if (batch.length >= SNAPSHOT_ITEM_BATCH_ROWS || bytes >= SNAPSHOT_ITEM_BATCH_BYTES) await flush();
+  }
+  await flush();
+}
+
+async function nextSnapshotNo(q, ruleVersionId) {
+  const previous = await q(
     "SELECT MAX(snapshot_no) AS no FROM rule_config_snapshot WHERE rule_version_id = ?",
     [ruleVersionId]
   );
-  const snapshotNo = (Number(previous[0] && previous[0].no) || 0) + 1;
-  const id = ruleConfigSnapshotId(ruleVersionId, snapshotNo);
-  const conn = await pool.getConnection();
-  try {
-    await conn.beginTransaction();
-    await conn.query(
-      `INSERT INTO rule_config_snapshot
-         (id, rule_version_id, jurisdiction, framework, version, snapshot_no, config_hash, excluded_rules_json, status, created_by, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, ruleVersionId, row.jurisdiction, row.framework || "CAR", row.version, snapshotNo, configHash,
-        JSON.stringify(excludedRules), status, actor, nowText()]
-    );
-    for (const item of items) {
-      await conn.query(
-        `INSERT INTO rule_config_snapshot_item
-           (snapshot_id, object_type, object_key, content_json, content_hash)
-         VALUES (?, ?, ?, ?, ?)`,
-        [id, item.objectType, item.objectKey, JSON.stringify(item.content), item.hash]
-      );
-    }
-    await conn.commit();
-  } catch (err) {
-    await conn.rollback();
-    throw err;
-  } finally {
-    conn.release();
+  return (Number(previous[0] && previous[0].no) || 0) + 1;
+}
+
+/** 快照行同时写入被排除的停用流动性规则清单，发布时与事后都可追溯。 */
+async function insertSnapshotRow(q, row, { id, snapshotNo, configHash, excludedRules = [], status, actor }) {
+  await q(
+    `INSERT INTO rule_config_snapshot
+       (id, rule_version_id, jurisdiction, framework, version, snapshot_no, config_hash, excluded_rules_json, status, created_by, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [id, row.id, row.jurisdiction, row.framework || "CAR", row.version, snapshotNo, configHash,
+      JSON.stringify(excludedRules), status, actor, nowText()]
+  );
+}
+
+function statusTextOf(status) {
+  return VERSION_STATUS_TEXT[status] || status || "";
+}
+
+/**
+ * 基础设施错误转成业务可读文案：发布要么明确成功，要么明确“没有生效、仍是草稿”。
+ * 500 会被全局错误处理替换成“服务异常”，所以这里统一用 503 保留原因。
+ */
+function publishFailure(err, action = "发布") {
+  if (err && err.status) return err;
+  const code = String((err && err.code) || "");
+  if (code === "ER_DUP_ENTRY") {
+    return fail(409, "已经有一次" + action + "在处理这个版本，请刷新后查看状态，不要重复点击");
   }
-  await recordRevision({
-    ruleVersionId, objectType: "rule_config_snapshot", objectKey: id, action: "SNAPSHOT",
-    after: { snapshotNo, configHash, status, excludedRules }, actor
-  });
-  return {
-    id, snapshotNo, configHash, status, excludedRules,
-    appliedInCalculation: APPLIED_IN_CALCULATION, calculationNote: CALCULATION_NOTE
-  };
+  if (code === "ER_LOCK_WAIT_TIMEOUT" || code === "ER_LOCK_DEADLOCK") {
+    return fail(409, "另一个" + action + "正在处理这个版本，请稍后刷新重试");
+  }
+  const detail = err && err.message ? String(err.message) : "未知原因";
+  return fail(503, action + "没有完成：" + detail + "；版本状态未改变，可以重试");
+}
+
+export async function createRuleConfigSnapshot(ruleVersionId, actor = "", status = "PUBLISHED") {
+  const row = await versionRow(ruleVersionId);
+  const { items, configHash, excludedRules } = await buildSnapshotItems(row);
+  try {
+    return await withTransaction(async (q) => {
+      // 同一版本的快照串行生成，避免并发点击写出两个同号快照。
+      const locked = await q("SELECT id FROM rule_version WHERE id = ? FOR UPDATE", [ruleVersionId]);
+      if (!locked[0]) throw fail(404, "版本不存在");
+      const snapshotNo = await nextSnapshotNo(q, ruleVersionId);
+      const id = ruleConfigSnapshotId(ruleVersionId, snapshotNo);
+      await insertSnapshotRow(q, row, { id, snapshotNo, configHash, excludedRules, status, actor });
+      await insertSnapshotItems(q, id, items);
+      await recordRevision({
+        ruleVersionId, objectType: "rule_config_snapshot", objectKey: id, action: "SNAPSHOT",
+        after: { snapshotNo, configHash, status, excludedRules }, actor
+      }, q);
+      return {
+        id, snapshotNo, configHash, status, excludedRules,
+        appliedInCalculation: APPLIED_IN_CALCULATION, calculationNote: CALCULATION_NOTE
+      };
+    });
+  } catch (err) {
+    throw publishFailure(err, "快照生成");
+  }
 }
 
 export async function publishRuleVersion(id, actor = "") {
   const row = await versionRow(id);
-  if (row.status === "published") throw fail(409, "这个版本已经发布");
-  if (row.status !== "draft") throw fail(409, "只有草稿版本可以发布");
+  if (row.status === "published") throw fail(409, "这个版本已经发布，不需要重复发布");
+  if (row.status !== "draft") {
+    throw fail(409, "只有草稿版本可以发布，当前状态是" + statusTextOf(row.status));
+  }
   const validation = await validateRuleVersion(id);
   if (!validation.ok) throw fail(400, "版本配置还有阻断问题，不能发布：" + validation.errors.slice(0, 5).join("；"));
-  const snapshot = await createRuleConfigSnapshot(id, actor, "PUBLISHED");
-  const now = nowText();
-  await query(
-    `UPDATE rule_version SET status = 'published', config_status = 'PUBLISHED', validated_at = ?,
-       published_at = ?, published_snapshot_id = ?, revision = revision + 1, updated_by = ?, updated_at = ?
-     WHERE id = ?`,
-    [now, now, snapshot.id, actor, now, id]
-  );
+
+  const { items, configHash, excludedRules } = await buildSnapshotItems(row);
+  let snapshot;
+  try {
+    snapshot = await withTransaction(async (q) => {
+      // 行锁把同一版本的并发发布串行化：后到的请求看到 published，返回可读的 409 而不是主键冲突 500。
+      const locked = await q("SELECT * FROM rule_version WHERE id = ? FOR UPDATE", [id]);
+      const current = locked[0];
+      if (!current) throw fail(404, "版本不存在");
+      if (current.status === "published") throw fail(409, "这个版本已经发布，不需要重复发布");
+      if (current.status !== "draft") {
+        throw fail(409, "只有草稿版本可以发布，当前状态是" + statusTextOf(current.status));
+      }
+      const now = nowText();
+      const snapshotNo = await nextSnapshotNo(q, id);
+      const snapshotId = ruleConfigSnapshotId(id, snapshotNo);
+      await insertSnapshotRow(q, row, { id: snapshotId, snapshotNo, configHash, excludedRules, status: "PUBLISHED", actor });
+      await insertSnapshotItems(q, snapshotId, items);
+      const affected = await q(
+        `UPDATE rule_version SET status = 'published', config_status = 'PUBLISHED', validated_at = ?,
+           published_at = ?, published_snapshot_id = ?, revision = revision + 1, updated_by = ?, updated_at = ?
+         WHERE id = ? AND status = 'draft'`,
+        [now, now, snapshotId, actor, now, id]
+      );
+      if (Number(affected && affected.affectedRows) !== 1) {
+        throw fail(409, "这个版本刚刚被其他操作改动，请刷新后再试");
+      }
+      // 停用规则不进快照，但排除清单要随快照和发布留痕一起落库。
+      await recordRevision({
+        ruleVersionId: id, objectType: "rule_config_snapshot", objectKey: snapshotId, action: "SNAPSHOT",
+        after: { snapshotNo, configHash, status: "PUBLISHED", excludedRules }, actor
+      }, q);
+      await recordRevision({
+        ruleVersionId: id, objectType: "rule_version", objectKey: id, action: "PUBLISH",
+        before: { status: current.status },
+        after: { status: "published", snapshotId, snapshotNo, excludedRules },
+        actor
+      }, q);
+      await q(
+        "INSERT INTO operation_log (at, actor, action, target, note) VALUES (?, ?, ?, ?, ?)",
+        [now, actor, "发布监管规则版本", id, publishExclusionNote(excludedRules)]
+      );
+      return {
+        id: snapshotId, snapshotNo, configHash, status: "PUBLISHED", excludedRules,
+        appliedInCalculation: APPLIED_IN_CALCULATION, calculationNote: CALCULATION_NOTE
+      };
+    });
+  } catch (err) {
+    throw publishFailure(err, "发布");
+  }
   clearExposureCache(id);
-  await recordRevision({
-    ruleVersionId: id, objectType: "rule_version", objectKey: id, action: "PUBLISH",
-    before: { status: row.status },
-    after: { status: "published", snapshotId: snapshot.id, excludedRules: snapshot.excludedRules || [] },
-    actor
-  });
-  await query(
-    "INSERT INTO operation_log (at, actor, action, target, note) VALUES (?, ?, ?, ?, ?)",
-    [now, actor, "发布监管规则版本", id, publishExclusionNote(snapshot.excludedRules || [])]
-  );
-  return { ...(await ruleVersionOverview(id)), snapshot };
+  try {
+    return { ...(await ruleVersionOverview(id)), snapshot };
+  } catch (err) {
+    // 事务已经提交，概览拼装失败不能再让用户以为发布失败。
+    return {
+      ok: true,
+      version: presentVersion(await versionRow(id)),
+      snapshot,
+      warning: "发布已生效，概览刷新失败，请刷新页面查看"
+    };
+  }
 }
 
 export async function withdrawRuleVersion(id, actor = "") {
   const row = await versionRow(id);
   if (row.status !== "published") throw fail(409, "只有已发布版本可以撤回发布");
   const now = nowText();
-  await query(
-    "UPDATE rule_config_snapshot SET status = 'SUPERSEDED' WHERE rule_version_id = ? AND status = 'PUBLISHED'",
-    [id]
-  );
-  await query(
-    `UPDATE rule_version SET status = 'draft', config_status = 'CONFIGURING', validated_at = '',
-       published_snapshot_id = '', revision = revision + 1, updated_by = ?, updated_at = ?
-     WHERE id = ?`,
-    [actor, now, id]
-  );
+  try {
+    await withTransaction(async (q) => {
+      const locked = await q("SELECT * FROM rule_version WHERE id = ? FOR UPDATE", [id]);
+      const current = locked[0];
+      if (!current) throw fail(404, "版本不存在");
+      if (current.status !== "published") throw fail(409, "只有已发布版本可以撤回发布");
+      // 撤回时把被撤回快照记录的排除清单抄进留痕，停用规则的处置事后再看得到。
+      const publishedSnapshots = await q(
+        "SELECT id, excluded_rules_json FROM rule_config_snapshot WHERE rule_version_id = ? AND status = 'PUBLISHED'",
+        [id]
+      );
+      const excludedRules = publishedSnapshots
+        .map((item) => documentOf(item.excluded_rules_json))
+        .find((item) => Array.isArray(item)) || [];
+      await q(
+        "UPDATE rule_config_snapshot SET status = 'SUPERSEDED' WHERE rule_version_id = ? AND status = 'PUBLISHED'",
+        [id]
+      );
+      const affected = await q(
+        `UPDATE rule_version SET status = 'draft', config_status = 'CONFIGURING', validated_at = '',
+           published_snapshot_id = '', revision = revision + 1, updated_by = ?, updated_at = ?
+         WHERE id = ? AND status = 'published'`,
+        [actor, now, id]
+      );
+      if (Number(affected && affected.affectedRows) !== 1) {
+        throw fail(409, "这个版本刚刚被其他操作改动，请刷新后再试");
+      }
+      await recordRevision({
+        ruleVersionId: id, objectType: "rule_version", objectKey: id, action: "WITHDRAW_PUBLISH",
+        before: { status: "published", snapshotId: row.published_snapshot_id || "" },
+        after: { status: "draft", configStatus: "CONFIGURING", excludedRules }, actor
+      }, q);
+    });
+  } catch (err) {
+    throw publishFailure(err, "撤回发布");
+  }
   clearExposureCache(id);
-  await recordRevision({
-    ruleVersionId: id, objectType: "rule_version", objectKey: id, action: "WITHDRAW_PUBLISH",
-    before: { status: "published", snapshotId: row.published_snapshot_id || "" },
-    after: { status: "draft", configStatus: "CONFIGURING" }, actor
-  });
-  return ruleVersionOverview(id);
+  try {
+    return await ruleVersionOverview(id);
+  } catch (err) {
+    return { ok: true, version: presentVersion(await versionRow(id)), warning: "撤回已生效，概览刷新失败，请刷新页面查看" };
+  }
 }
 
 export async function latestPublishedSnapshot(ruleVersionId) {

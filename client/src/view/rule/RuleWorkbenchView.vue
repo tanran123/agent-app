@@ -198,61 +198,116 @@ async function runValidate() {
   }
 }
 
+/**
+ * 发布/撤回是“请求发出后结果可能已经生效”的操作：出错时先回读版本状态，
+ * 已生效就按成功提示，不能把已经写进库的结果说成失败。
+ */
+async function reconcileStatus() {
+  try {
+    const latest = await fetchRuleVersionOverview(route.params.id);
+    applyOverview(latest);
+    return latest && latest.version ? latest.version.status : "";
+  } catch {
+    return "";
+  }
+}
+
+/** 409/400 的原文本身就是业务文案；其余（代理中断、5xx、超时）换成可读提示，不把英文技术文案抛到界面。 */
+function readableActionError(err, action) {
+  const status = err && err.status;
+  const raw = String((err && err.message) || "").trim();
+  if (status === 400 || status === 409) return raw || "当前状态不允许" + action;
+  if (/已经发布/.test(raw)) return raw;
+  if (status === 503) return raw || action + "没有完成，请稍后重试";
+  if (!status || status >= 500) {
+    if (/超时|timeout/i.test(raw)) {
+      return action + "的请求超时，结果未知；请刷新页面确认版本状态后再操作";
+    }
+    return action + "的请求没有得到服务响应，结果未知；请刷新页面确认版本状态，重复点击不会重复生成快照";
+  }
+  return raw || action + "失败，请稍后重试";
+}
+
 async function runWithdraw() {
-  const yes = await askConfirm("撤回发布后当前版本恢复可编辑，新任务暂停创建；已有任务仍按原发布快照复现。", {
-    title: "撤回发布", confirmText: "撤回发布", danger: true
-  });
-  if (!yes) return;
+  if (busy.value) return;
   busy.value = true;
   error.value = "";
+  message.value = "";
   try {
-    const result = await withdrawRuleVersion(route.params.id);
-    editing.value = false;
-    applyOverview(result);
-    await loadBootstrap();
-    message.value = "已撤回发布，当前版本恢复可编辑";
-    await reload();
-    applyOverview(result);
-  } catch (err) {
-    error.value = err.message;
+    const yes = await askConfirm("撤回发布后当前版本恢复可编辑，新任务暂停创建；已有任务仍按原发布快照复现。", {
+      title: "撤回发布", confirmText: "撤回发布", danger: true
+    });
+    if (!yes) return;
+    try {
+      const result = await withdrawRuleVersion(route.params.id);
+      editing.value = false;
+      applyOverview(result);
+      await loadBootstrap();
+      message.value = "已撤回发布，当前版本恢复可编辑";
+      await reload();
+      applyOverview(result);
+    } catch (err) {
+      const status = await reconcileStatus();
+      if (status === "draft") {
+        editing.value = false;
+        message.value = "已撤回发布，当前版本恢复可编辑";
+        return;
+      }
+      error.value = readableActionError(err, "撤回发布");
+    }
   } finally {
     busy.value = false;
   }
 }
 
 async function runPublish() {
-  // 发布前把“这次会排除哪些停用规则”说清楚，避免静默改变口径。
-  const exclusions = (overview.value && overview.value.publishExclusions) || { count: 0, rules: [] };
-  const excludedCount = Number(exclusions.count) || 0;
-  const excludedItems = (exclusions.rules || []).map((rule) => (rule.ruleId + " " + rule.name).trim());
-  const exclusionText = excludedCount
-    ? "本次发布将排除 " + excludedCount + " 条已停用规则；这些规则不会进入新快照，已发布的历史快照不受影响。"
-    : "本次发布没有需要排除的已停用规则。";
-  const yes = await askConfirm("发布后当前版本只读，并生成正式配置快照。" + exclusionText, {
-    title: "发布版本", confirmText: "发布",
-    items: excludedItems, itemsLabel: "查看将被排除的停用规则"
-  });
-  if (!yes) return;
+  if (busy.value) return;
   busy.value = true;
   error.value = "";
+  message.value = "";
   try {
-    const result = await publishRuleVersion(route.params.id);
-    editing.value = false;
-    applyOverview(result);
-    await loadBootstrap();
-    const excluded = Number(result && result.publishExclusions && result.publishExclusions.count) || 0;
-    message.value = excluded
-      ? "已发布，正式配置快照已生成；本次发布排除 " + excluded + " 条已停用规则"
-      : "已发布，正式配置快照已生成；本次发布未排除已停用规则";
-    await reload();
-    applyOverview(result);
-  } catch (err) {
-    error.value = err.message;
+    // 发布前把“这次会排除哪些停用规则”说清楚，避免静默改变口径。
+    const exclusions = (overview.value && overview.value.publishExclusions) || { count: 0, rules: [] };
+    const excludedCount = Number(exclusions.count) || 0;
+    const excludedItems = (exclusions.rules || []).map((rule) => (rule.ruleId + " " + rule.name).trim());
+    const exclusionText = excludedCount
+      ? "本次发布将排除 " + excludedCount + " 条已停用规则；这些规则不会进入新快照，已发布的历史快照不受影响。"
+      : "本次发布没有需要排除的已停用规则。";
+    const yes = await askConfirm("发布后当前版本只读，并生成正式配置快照。" + exclusionText, {
+      title: "发布版本", confirmText: "发布",
+      items: excludedItems, itemsLabel: "查看将被排除的停用规则"
+    });
+    if (!yes) return;
+    try {
+      const result = await publishRuleVersion(route.params.id);
+      editing.value = false;
+      applyOverview(result);
+      await loadBootstrap();
+      const excluded = Number(result && result.publishExclusions && result.publishExclusions.count) || 0;
+      message.value = excluded
+        ? "已发布，正式配置快照已生成；本次发布排除 " + excluded + " 条已停用规则"
+        : "已发布，正式配置快照已生成；本次发布未排除已停用规则";
+      await reload();
+      applyOverview(result);
+    } catch (err) {
+      const status = await reconcileStatus();
+      if (status === "published") {
+        editing.value = false;
+        await loadBootstrap();
+        const excluded = Number(overview.value && overview.value.publishExclusions && overview.value.publishExclusions.count) || 0;
+        message.value = /已经发布/.test(String(err && err.message))
+          ? "这个版本已经发布，无需重复发布；页面已刷新为已发布状态"
+          : "发布已生效（响应中断），正式配置快照已生成"
+            + (excluded ? "；本次发布排除 " + excluded + " 条已停用规则" : "")
+            + "；页面已刷新为已发布状态";
+        return;
+      }
+      error.value = readableActionError(err, "发布");
+    }
   } finally {
     busy.value = false;
   }
 }
-
 
 
 
