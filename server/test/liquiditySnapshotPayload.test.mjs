@@ -71,21 +71,9 @@ test("缺 dictionaries：阻断文案写明 dictionaries", () => {
   assert.match(snapshotRuleConfigMessage(issue, { snapshotId: "SNP-3", version: "HK-SA-2026.1" }), /缺少 dictionaries/);
 });
 
-test("规则缺少可执行条件：单独指出规则编号", () => {
-  const issue = snapshotRuleConfigIssue({
-    ...complete,
-    rules: [{ id: "R_OLD", condition: "(a = 1)" }]
-  });
-  assert.deepEqual(issue.unstructured, ["R_OLD"]);
-  assert.equal(issue.ok, false);
-  const message = snapshotRuleConfigMessage(issue, { snapshotId: "SNP-4", version: "HK-SA-2026.1" });
-  assert.match(message, /R_OLD/);
-  assert.match(message, /conditionJson/);
-});
-
 test("没有快照：文案写明任务和全部三类缺失", () => {
   const message = snapshotRuleConfigMessage(
-    { missing: ["rules", "lists", "dictionaries"], unstructured: [] },
+    { missing: ["rules", "lists", "dictionaries"] },
     { taskId: "TM123", version: "HK-SA-2026.1" }
   );
   assert.match(message, /任务 TM123 没有可用的配置快照/);

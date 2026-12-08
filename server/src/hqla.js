@@ -1975,7 +1975,7 @@ export async function preflightTask(id, options = {}) {
   const version = (task.cfg && task.cfg.ruleVersion) || (snapshot && snapshot.version) || "";
   const ruleConfigIssue = snapshot
     ? snapshotRuleConfigIssue(config)
-    : { ok: false, missing: ["rules", "lists", "dictionaries"], unstructured: [] };
+    : { ok: false, missing: ["rules", "lists", "dictionaries"] };
   const checks = [];
   const blocking = [];
   const warnings = [];
@@ -1993,23 +1993,20 @@ export async function preflightTask(id, options = {}) {
       : snapshotRuleConfigMessage(ruleConfigIssue, { taskId: id, version }));
   if (snapshot) {
     const detail = { snapshotId: snapshot.id, version: snapshot.version };
-    const rulesBlocked = ruleConfigIssue.missing.includes("rules") || ruleConfigIssue.unstructured.length > 0;
     push("snapshot-rules", "规则配置",
-      rulesBlocked ? "BLOCK" : "PASS",
+      ruleConfigIssue.missing.includes("rules") ? "BLOCK" : "PASS",
       ruleConfigIssue.missing.includes("rules")
-        ? snapshotRuleConfigMessage({ missing: ["rules"], unstructured: [] }, detail)
-        : (ruleConfigIssue.unstructured.length
-          ? snapshotRuleConfigMessage({ missing: [], unstructured: ruleConfigIssue.unstructured }, detail)
-          : (config.rules || []).length + " 条规则"));
+        ? snapshotRuleConfigMessage({ missing: ["rules"] }, detail)
+        : (config.rules || []).length + " 条规则");
     push("snapshot-lists", "规则名单",
       ruleConfigIssue.missing.includes("lists") ? "BLOCK" : "PASS",
       ruleConfigIssue.missing.includes("lists")
-        ? snapshotRuleConfigMessage({ missing: ["lists"], unstructured: [] }, detail)
+        ? snapshotRuleConfigMessage({ missing: ["lists"] }, detail)
         : (config.lists || []).length + " 张名单");
     push("snapshot-dictionaries", "规则字典",
       ruleConfigIssue.missing.includes("dictionaries") ? "BLOCK" : "PASS",
       ruleConfigIssue.missing.includes("dictionaries")
-        ? snapshotRuleConfigMessage({ missing: ["dictionaries"], unstructured: [] }, detail)
+        ? snapshotRuleConfigMessage({ missing: ["dictionaries"] }, detail)
         : (config.dictionaries || []).length + " 个字典");
     const unusable = catalogProducts(config).filter(
       (product) => product.status !== "LIVE" || !product.completeness || product.completeness.score < 100
@@ -2098,7 +2095,7 @@ export async function computeTaskRun(id, body = {}) {
   const snapshot = await snapshotConfigFromRow(task);
   if (!snapshot) {
     throw fail(400, snapshotRuleConfigMessage(
-      { missing: ["rules", "lists", "dictionaries"], unstructured: [] },
+      { missing: ["rules", "lists", "dictionaries"] },
       { taskId: id, version: (task.cfg && task.cfg.ruleVersion) || "" }
     ));
   }

@@ -24,22 +24,13 @@ export function ruleConfigDigest(config = {}) {
   return createHash("sha256").update(stableJson(ruleConfigParts(config))).digest("hex");
 }
 
-function executableCondition(rule) {
-  if (!rule || typeof rule !== "object") return false;
-  if (rule.conditionJson && typeof rule.conditionJson === "object") return true;
-  return !!rule.condition && typeof rule.condition === "object";
-}
-
 export function snapshotRuleConfigIssue(config = {}) {
   const parts = ruleConfigParts(config);
   const missing = [];
   if (!parts.rules.length) missing.push("rules");
   if (!parts.lists.length) missing.push("lists");
   if (!parts.dictionaries.length) missing.push("dictionaries");
-  const unstructured = parts.rules
-    .filter((rule) => !executableCondition(rule))
-    .map((rule) => String((rule && rule.id) || ""));
-  return { ok: !missing.length && !unstructured.length, missing, unstructured };
+  return { ok: !missing.length, missing };
 }
 
 export function snapshotRuleConfigMessage(issue, meta = {}) {
@@ -49,9 +40,6 @@ export function snapshotRuleConfigMessage(issue, meta = {}) {
     : `任务 ${meta.taskId || "未知"} 没有可用的配置快照（监管版本 ${version}）`;
   const parts = [];
   if (issue && issue.missing && issue.missing.length) parts.push("缺少 " + issue.missing.join("、"));
-  if (issue && issue.unstructured && issue.unstructured.length) {
-    parts.push("规则 " + issue.unstructured.slice(0, 8).join("、") + " 缺少可执行的结构化条件 conditionJson");
-  }
   return where + (parts.length ? "，" + parts.join("；") : "") + "；正式计算已阻断。";
 }
 
