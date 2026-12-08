@@ -15,8 +15,18 @@ function read() {
 }
 
 const state = reactive({ user: read() });
-
 export const auth = state;
+export const authNotice = reactive({ message: "", status: 0 });
+
+export function setAuthNotice(message, status = 0) {
+  authNotice.message = message || "";
+  authNotice.status = status || 0;
+}
+
+export function clearAuthNotice() {
+  authNotice.message = "";
+  authNotice.status = 0;
+}
 
 export function currentUser() {
   return state.user;
@@ -90,4 +100,14 @@ export function can(menuId) {
 export function isSuper() {
   const user = state.user;
   return !!user && (user.menus || []).includes("*");
+}
+
+/** 当前账号的授权机构 id；`*` 表示全部机构。 */
+export function allowedOrgIds() {
+  return Array.isArray(state.user && state.user.orgs) ? state.user.orgs : [];
+}
+
+export function canAccessOrg(id) {
+  const list = allowedOrgIds();
+  return list.includes("*") || list.includes(String(id || ""));
 }

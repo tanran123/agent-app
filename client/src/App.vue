@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { NAV, menuPath } from "@/utils/nav";
-import { auth, can, clearSession, refreshSession } from "@/utils/auth";
+import { auth, authNotice, can, clearAuthNotice, clearSession, refreshSession } from "@/utils/auth";
 import { fetchSession, logoutSession } from "@/api/admin";
 import { useContext } from "@/composables/useContext";
 import SectionTabs from "@/components/SectionTabs.vue";
@@ -208,6 +208,11 @@ async function logout() {
           <PagePath v-if="trailShown" />
           <VersionContext v-if="route.meta.versionContext && !session.versionContextHidden" />
           <p v-if="session.error" class="notice danger">{{ session.error }}</p>
+          <div v-if="authNotice.message" class="notice danger">
+            <span class="ni">!</span>
+            <div>{{ authNotice.message }}</div>
+            <button type="button" class="btn xs" @click="clearAuthNotice">关闭</button>
+          </div>
           <router-view :key="viewKey" />
         </div>
       </main>

@@ -135,6 +135,10 @@ export async function listRwaTasks(options = {}) {
   if (options.jurisdiction) { where.push("t.jurisdiction = ?"); params.push(String(options.jurisdiction)); }
   if (options.version) { where.push("t.version = ?"); params.push(String(options.version)); }
   if (options.institution) { where.push("t.institution = ?"); params.push(String(options.institution)); }
+  if (Array.isArray(options.institutions)) {
+    if (!options.institutions.length) where.push("1 = 0");
+    else { where.push("t.institution IN (?)"); params.push(options.institutions); }
+  }
   if (options.from) { where.push("t.base_date >= ?"); params.push(String(options.from)); }
   if (options.to) { where.push("t.base_date <= ?"); params.push(String(options.to)); }
   if (options.status === "draft") {
@@ -197,11 +201,13 @@ export async function readRwaTaskReadiness(version, jurisdiction = "") {
   try {
     catalogue = await listLiquidityProducts({ jurisdiction, version: ruleVersion });
   } catch (err) {
+    if (err && err.status === 503) throw err;
     catalogue = { products: [] };
   }
   try {
     liquidityParamData = await liquidityParams({ jurisdiction, version: ruleVersion });
   } catch (err) {
+    if (err && err.status === 503) throw err;
     liquidityParamData = { params: [], tables: [], lists: [] };
   }
   const fieldCount = products.reduce((sum, item) => sum + ((item.fields || []).length), 0);
@@ -238,6 +244,7 @@ export async function readRwaTaskReadiness(version, jurisdiction = "") {
     const incomplete = eadNeeded.length - eadReady.length;
     if (incomplete) issues.push("EAD 配置不完整：" + incomplete + " 个产品缺少表内/表外或公式");
   }
+  (ead.issues || []).forEach((text) => issues.push("EAD 配置不可执行：" + text));
   if (crmNeeded.length && crmReady.length < crmNeeded.length) {
     issues.push("信用风险缓释配置不完整：" + (crmNeeded.length - crmReady.length) + " 个产品缺少字段绑定或合格缓释物");
   }
@@ -383,7 +390,26 @@ async function syncHqlaTaskInfo(task) {
 
 export async function deleteRwaTask(id) {
   await taskRow(id);
-  const subs = await query("SELECT id, hqla_task_id FROM rwa_task_sub WHERE task_id = ?", [id]);
+  const subs = await query("SELECT id, batch_id, hqla_task_id FROM rwa_task_sub WHERE task_id = ?", [id]);
+  // 主任务删除后，已归档的计量批次保留作审计痕迹，只打标记，不物理删除。
+  // 如果同一批次还被其他任务引用，则不标记，避免把其他任务的结果一起隐藏。
+  const batchIds = [...new Set(subs.map((sub) => sub.batch_id).filter(Boolean))];
+  const shared = batchIds.length
+    ? await query(
+      "SELECT DISTINCT batch_id FROM rwa_task_sub WHERE task_id <> ? AND batch_id IN (?)",
+      [id, batchIds]
+    )
+    : [];
+  const sharedSet = new Set(shared.map((row) => row.batch_id));
+  const retained = batchIds.filter((batchId) => !sharedSet.has(batchId));
+  if (retained.length) {
+    await query(
+      `UPDATE measure_batch
+          SET task_deleted = 1, deleted_task_id = ?, deleted_at = ?
+        WHERE id IN (?)`,
+      [id, nowText(), retained]
+    );
+  }
   for (const sub of subs) {
     let hqlaId = sub.hqla_task_id || "";
     if (!hqlaId) {
@@ -394,7 +420,7 @@ export async function deleteRwaTask(id) {
   }
   await query("DELETE FROM rwa_task_sub WHERE task_id = ?", [id]);
   await query("DELETE FROM rwa_task WHERE id = ?", [id]);
-  return { ok: true };
+  return { ok: true, retainedBatches: retained.length, sharedBatches: sharedSet.size };
 }
 
 export async function createSubtask(taskId, body) {
@@ -479,13 +505,28 @@ export async function archiveSubtask(taskId, subId, body) {
   if (task.snapshot_id && batch.snapshot_id !== task.snapshot_id) {
     throw fail(409, "计量批次没有使用主任务绑定的配置快照，不能归档");
   }
+  const current = rows[0];
+  if (current.status === "archived" && current.batch_id === batch.id) {
+    return Object.assign({}, await getRwaTask(taskId), { alreadyArchived: true });
+  }
+  if (current.status === "archived" && current.batch_id) {
+    throw fail(409, "子任务已经归档到批次「" + (current.batch_name || current.batch_id) + "」，不能改归档到其他批次");
+  }
   const now = nowText();
-  await query(
+  const updated = await query(
     `UPDATE rwa_task_sub
-        SET status = 'archived', batch_id = ?, batch_name = ?, updated_at = ?
-      WHERE id = ? AND task_id = ?`,
+        SET status = 'archived', batch_id = ?, batch_name = ?, progress = 100, updated_at = ?
+      WHERE id = ? AND task_id = ?
+        AND (status <> 'archived' OR batch_id IS NULL OR batch_id = '')`,
     [batch.id, batch.name, now, subId, taskId]
   );
+  if (!updated.affectedRows) {
+    const after = await query("SELECT * FROM rwa_task_sub WHERE id = ? AND task_id = ?", [subId, taskId]);
+    if (after[0] && after[0].status === "archived" && after[0].batch_id === batch.id) {
+      return Object.assign({}, await getRwaTask(taskId), { alreadyArchived: true });
+    }
+    throw fail(409, "子任务归档状态已被其他请求修改，请刷新后重试");
+  }
   await query("UPDATE rwa_task SET updated_at = ? WHERE id = ?", [now, taskId]);
   return getRwaTask(taskId);
 }

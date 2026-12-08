@@ -10,6 +10,7 @@ const router = useRouter();
 const { session } = useContext();
 const view = ref(null);
 const error = ref("");
+const notice = ref("");
 const busy = ref(false);
 const form = ref(null);
 const editingId = ref("");
@@ -204,15 +205,17 @@ async function saveTask() {
 }
 
 async function removeTask(task) {
-  const ok = await askConfirm(`将删除主任务「${task.name}」及其全部子任务，关联的 LCR 任务和计算结果也会一并删除。确定继续？`, {
+  const ok = await askConfirm(`将删除主任务「${task.name}」及其全部子任务。已归档的计量批次和计算结果会保留，并从结果明细中隐藏；关联的 LCR 任务仍会一并删除。确定继续？`, {
     title: "删除主任务",
     danger: true
   });
   if (!ok) return;
   error.value = "";
+  notice.value = "";
   try {
     await deleteTask(task.id);
     await refresh();
+    notice.value = `主任务「${task.name}」已删除；关联的计量批次已保留，并从结果明细中隐藏。`;
   } catch (err) {
     error.value = err.message;
   }
@@ -225,6 +228,7 @@ function openTask(task) {
 
 <template>
   <p v-if="error" class="notice danger">{{ error }}</p>
+  <p v-if="notice" class="notice ok"><span class="ni">✓</span><div>{{ notice }}</div></p>
 
   <div class="panel task-filters">
     <div class="panel-body">

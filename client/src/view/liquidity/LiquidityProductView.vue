@@ -10,6 +10,8 @@ import {
 import { useContext } from "@/composables/useContext";
 import Drawer from "@/components/Drawer.vue";
 import ConditionBuilder from "@/components/ConditionBuilder.vue";
+import LiquidityRuleEditor from "@/components/LiquidityRuleEditor.vue";
+import LiquidityStandardDrawer from "@/components/LiquidityStandardDrawer.vue";
 import { askConfirm } from "@/utils/confirm";
 
 const route = useRoute();
@@ -32,7 +34,7 @@ const CONDITION_STATUS = { CONFIGURED: "已配置", TODO: "未配置", ERROR: "�
 const CONDITION_TONE = { CONFIGURED: "green", TODO: "muted", ERROR: "red" };
 const DATA_TYPES = ["STRING", "INTEGER", "DECIMAL", "DATE", "BOOLEAN", "CURRENCY", "PERCENT"];
 const BUSINESS_TYPES = ["金额", "利率", "比例", "日期", "数量", "标识", "业务属性", "币种", "其他"];
-const VALUE_TYPES = ["FREE_TEXT", "CODE_DICT", "NUM_RANGE", "BOOLEAN"];
+const VALUE_TYPES = ["FREE_TEXT", "CODE_DICT", "NUM_RANGE", "BOOLEAN", "DATE_RANGE"];
 const SOURCE_TYPES = ["源字段", "派生", "人工输入", "外部数据"];
 const ROLE_LABEL = { NONE: "不参与计量", VALUATION: "计量价值", AMOUNT: "业务金额", ACCRUED: "应计利息", UNDRAWN: "未提取额度" };
 
@@ -61,6 +63,13 @@ const groups = computed(() => (product.value ? product.value.groups || [] : []))
 const fieldGroups = computed(() => (product.value ? product.value.fieldGroups || [] : []));
 const fields = computed(() => (product.value ? product.value.fields || [] : []));
 const dictionaries = computed(() => (data.value ? data.value.dictionaries || [] : []));
+const standards = computed(() => (data.value ? data.value.standards || [] : []));
+const calculationNote = computed(() => (data.value ? data.value.calculationNote || "" : ""));
+const standardMap = computed(() => new Map(standards.value.map((standard) => [standard.standardCode, standard])));
+const activeStandards = computed(() => standards.value.filter((standard) => standard.status === "ACTIVE"));
+const boundFieldCount = computed(() => fields.value.filter((field) => field.standardCode).length);
+const unboundFieldCount = computed(() => fields.value.filter((field) => field.status !== "DISABLED" && !field.standardCode).length);
+const invalidStandardCount = computed(() => fields.value.filter((field) => standardInvalid(field)).length);
 const packages = computed(() => (data.value ? data.value.rulePackages || [] : []));
 const scopes = computed(() => (data.value ? data.value.ruleScopes || [] : []));
 const completeness = computed(() => (product.value ? product.value.completeness : { score: 0, status: "未完善", items: [] }));
@@ -105,6 +114,9 @@ const fieldForm = ref(blankField());
 const selectedGroup = ref("");
 const fieldQuery = ref("");
 
+const standardDetail = ref(null);
+const fieldStandardFilter = ref("");
+
 const dictOpen = ref(false);
 const dictError = ref("");
 const dictSaving = ref(false);
@@ -126,6 +138,8 @@ const scopeSaving = ref(false);
 
 const previewScope = ref("");
 const previewRule = ref(null);
+const ruleEditorOpen = ref(false);
+const ruleEditorId = ref("");
 
 const scopeOptions = computed(() => {
   if (!product.value) return [];
@@ -155,11 +169,34 @@ const filteredFields = computed(() => {
   const word = fieldQuery.value.trim().toLowerCase();
   return fields.value.filter((field) => {
     if (selectedGroup.value && field.group !== selectedGroup.value) return false;
+    if (fieldStandardFilter.value === "unbound" && field.standardCode) return false;
+    if (fieldStandardFilter.value === "invalid" && !standardInvalid(field)) return false;
     if (!word) return true;
-    return [field.name, field.code, field.group, field.businessType].join(" ").toLowerCase().includes(word);
+    const standard = standardMap.value.get(field.standardCode);
+    return [field.name, field.code, field.group, field.businessType, field.standardCode, standard && standard.label]
+      .join(" ").toLowerCase().includes(word);
   });
 });
 const selectedDictionary = computed(() => dictionaries.value.find((entry) => entry.code === selectedDictCode.value) || null);
+
+function openRuleEditor(rule) {
+  ruleEditorId.value = rule.id;
+  ruleEditorOpen.value = true;
+}
+function onRuleSaved(saved) {
+  const item = saved && saved.rule;
+  if (!item || !data.value) return;
+  (data.value.rulePackages || []).forEach((pack) => {
+    const target = (pack.rules || []).find((rule) => rule.id === item.ruleId);
+    if (!target) return;
+    target.name = item.name;
+    target.priority = item.priority;
+    target.status = item.status;
+    target.condition = item.conditionText;
+    target.result = item.resultText;
+    target.revision = item.revision;
+  });
+}
 
 function blankBasic() {
   return { name: "", category: "", side: "ASSET", source: "", status: "LIVE", paramKey: "", description: "" };
@@ -172,8 +209,8 @@ function blankFieldGroup() {
 }
 function blankField() {
   return {
-    code: "", name: "", group: "", category: "", groupOrder: 1, dataType: "STRING", role: "NONE",
-    required: false, valueType: "FREE_TEXT", dictionary: "", source: "", aliases: "",
+    code: "", name: "", group: "", category: "", groupOrder: 1, standardCode: "",
+    dataType: "STRING", role: "NONE", required: false, valueType: "FREE_TEXT", dictionary: "", source: "", aliases: "",
     description: "", status: "ACTIVE", businessType: "", unit: "", precision: null,
     nullable: null, defaultValue: "", sourceType: "", requiredNote: "", enumText: ""
   };
@@ -214,7 +251,9 @@ async function load() {
     scopeError.value = "";
     previewRule.value = null;
   } catch (err) {
-    error.value = err.message;
+    error.value = err && err.status === 403
+      ? "只读：" + ((err && err.message) || "没有该司法管辖区的访问权限")
+      : err.message;
   } finally {
     loading.value = false;
   }
@@ -230,11 +269,6 @@ function goParams() {
 function openCompleteness() {
   completenessOpen.value = true;
 }
-function goFromCompleteness(item) {
-  completenessOpen.value = false;
-  if (item && item.target) goTab(item.target);
-}
-
 function basePayload() {
   return {
     code: product.value.code,
@@ -401,11 +435,118 @@ function openFieldCreate() {
   fieldError.value = "";
   fieldOpen.value = true;
 }
+
+function standardOf(codeValue) {
+  return standardMap.value.get(codeValue) || null;
+}
+function standardLabel(codeValue) {
+  const standard = standardOf(codeValue);
+  return standard ? standard.label || standard.standardCode : codeValue || "";
+}
+function standardInvalid(field) {
+  if (!field || !field.standardCode) return false;
+  const standard = standardOf(field.standardCode);
+  return !standard || standard.status !== "ACTIVE";
+}
+function standardMismatch(field) {
+  if (!field || !field.standardCode) return [];
+  const standard = standardOf(field.standardCode);
+  if (!standard) return ["数据标准不存在"];
+  if (standard.status !== "ACTIVE") return ["数据标准已停用"];
+  const issues = [];
+  if (field.dataType !== standard.dataType) issues.push("数据类型 " + field.dataType + " ≠ " + standard.dataType);
+  if (field.valueType !== standard.valueType) issues.push("值域类型 " + field.valueType + " ≠ " + standard.valueType);
+  if ((field.dictionary || "") !== (standard.dictionary || "")) issues.push("码值字典与标准不一致");
+  if ((field.unit || "") !== (standard.unit || "")) issues.push("单位与标准不一致");
+  const fieldPrecision = field.precision == null ? null : Number(field.precision);
+  const standardPrecision = standard.precision == null ? null : Number(standard.precision);
+  if (fieldPrecision !== standardPrecision) issues.push("精度与标准不一致");
+  return issues;
+}
+const selectedStandard = computed(() => standardOf(fieldForm.value.standardCode));
+const currentFieldMismatch = computed(() => {
+  if (!fieldForm.value.standardCode || !selectedStandard.value) return [];
+  return standardMismatch({
+    standardCode: fieldForm.value.standardCode,
+    dataType: fieldForm.value.dataType,
+    valueType: fieldForm.value.valueType,
+    dictionary: fieldForm.value.dictionary,
+    unit: fieldForm.value.unit,
+    precision: fieldForm.value.precision
+  });
+});
+function applyFieldStandard(standardCode) {
+  const standard = standardOf(standardCode);
+  if (!standard) {
+    fieldForm.value.standardCode = "";
+    return;
+  }
+  fieldForm.value.standardCode = standard.standardCode;
+  fieldForm.value.dataType = standard.dataType;
+  fieldForm.value.valueType = standard.valueType;
+  fieldForm.value.dictionary = standard.dictionary || "";
+  fieldForm.value.unit = standard.unit || "";
+  fieldForm.value.precision = standard.precision == null ? null : standard.precision;
+  fieldForm.value.nullable = standard.nullable == null ? null : standard.nullable;
+  fieldForm.value.enumText = standard.valueType === "CODE_DICT"
+    ? ""
+    : (standard.options || []).map((item) => item.code).join(", ");
+  if (!String(fieldForm.value.description || "").trim()) {
+    fieldForm.value.description = standard.description || "";
+  }
+}
+async function selectFieldStandard(event) {
+  const nextCode = String(event.target.value || "");
+  const currentCode = fieldForm.value.standardCode || "";
+  if (nextCode === currentCode) return;
+  if (currentCode && nextCode) {
+    const yes = await askConfirm(
+      "换绑数据标准会覆盖当前字段的数据类型、值域、字典、单位和精度，确定继续？",
+      { title: "换绑数据标准", confirmText: "换绑" }
+    );
+    if (!yes) {
+      event.target.value = currentCode;
+      return;
+    }
+  }
+  if (!nextCode) {
+    fieldForm.value.standardCode = "";
+    return;
+  }
+  applyFieldStandard(nextCode);
+}
+function clearFieldStandard() {
+  fieldForm.value.standardCode = "";
+}
+function openStandardDetail(standardCode) {
+  const standard = standardOf(standardCode);
+  standardDetail.value = standard || {
+    standardCode,
+    label: "数据标准不存在或已失效",
+    status: "MISSING",
+    usage: { fields: 0, products: 0 }
+  };
+}
+function openStandardsPage() {
+  const href = router.resolve({
+    name: "liquidity-params",
+    query: { ...route.query, tab: "standards" }
+  }).href;
+  window.open(href, "_blank");
+}
+function goFromCompleteness(item) {
+  completenessOpen.value = false;
+  if (item && item.target) goTab(item.target);
+  if (item && item.focus === "standard-unbound") fieldStandardFilter.value = "unbound";
+  else if (item && item.focus === "standard-invalid") fieldStandardFilter.value = "invalid";
+  else fieldStandardFilter.value = "";
+}
 function openFieldEdit(field) {
   fieldEditingCode.value = field.code;
   fieldForm.value = {
     code: field.code, name: field.name, group: field.group, category: field.category,
-    groupOrder: field.groupOrder, dataType: field.dataType, role: field.role, required: field.required,
+    groupOrder: field.groupOrder, standardCode: field.standardCode || "",
+    dataType: field.dataType, role: field.role, required: field.required,
     valueType: field.valueType, dictionary: field.dictionary, source: field.source,
     aliases: (field.aliases || []).join(", "), description: field.description, status: field.status,
     businessType: field.businessType, unit: field.unit, precision: field.precision,
@@ -850,35 +991,100 @@ onMounted(load);
         </div>
       </aside>
       <section class="panel">
-        <div class="panel-head">
-          <h3>标准字段（{{ filteredFields.length }}）</h3>
-          <span class="sub">{{ fieldGroups.length }} 个分组 · {{ fields.filter((field) => field.required).length }} 个必填</span>
-          <span class="spacer"></span>
-          <input v-model="fieldQuery" type="search" placeholder="搜索字段名称或编码" style="width: 220px" />
-          <button type="button" class="btn sm" @click="openDictionaryManager">码值字典</button>
-          <button type="button" class="btn sm primary" @click="openFieldCreate">＋ 新增字段</button>
+        <div class="panel-head lq-fields-head">
+          <div class="lq-fields-head-text">
+            <h3>标准字段（{{ filteredFields.length }}）</h3>
+            <span class="sub">{{ fieldGroups.length }} 个分组 · {{ fields.filter((field) => field.required).length }} 个必填 · 已绑定数据标准 {{ boundFieldCount }}/{{ fields.length }}</span>
+          </div>
+          <div class="lq-fields-tools">
+            <input v-model="fieldQuery" type="search" class="lq-field-search" placeholder="搜索字段名称、编码或数据标准" />
+            <button
+              type="button"
+              class="btn sm"
+              :class="{ primary: fieldStandardFilter === 'unbound' }"
+              @click="fieldStandardFilter = fieldStandardFilter === 'unbound' ? '' : 'unbound'"
+            >只看未绑定 {{ unboundFieldCount }}</button>
+            <button
+              v-if="invalidStandardCount"
+              type="button"
+              class="btn sm danger"
+              :class="{ primary: fieldStandardFilter === 'invalid' }"
+              @click="fieldStandardFilter = fieldStandardFilter === 'invalid' ? '' : 'invalid'"
+            >标准异常 {{ invalidStandardCount }}</button>
+            <button type="button" class="btn sm" @click="openStandardsPage">管理标准</button>
+            <button type="button" class="btn sm" @click="openDictionaryManager">码值字典</button>
+            <button type="button" class="btn sm primary" @click="openFieldCreate">＋ 新增字段</button>
+          </div>
         </div>
         <div class="panel-body tight">
           <table class="tbl lq-fields-table">
+            <colgroup>
+              <col style="width: 26%" />
+              <col style="width: 21%" />
+              <col style="width: 14%" />
+              <col style="width: 16%" />
+              <col style="width: 13%" />
+              <col style="width: 10%" />
+            </colgroup>
             <thead>
-              <tr><th>字段名称</th><th style="width: 140px">字段编码</th><th style="width: 96px">分组</th><th style="width: 90px">数据类型</th><th style="width: 90px">业务类型</th><th style="width: 50px">必填</th><th style="width: 120px">码值字典</th><th style="width: 90px">被引用</th><th style="width: 62px">状态</th><th style="width: 96px">操作</th></tr>
+              <tr>
+                <th>字段</th>
+                <th>数据标准</th>
+                <th>分组 / 类型</th>
+                <th>约束</th>
+                <th>引用 / 状态</th>
+                <th class="num">操作</th>
+              </tr>
             </thead>
             <tbody>
               <tr v-for="field in filteredFields" :key="field.code">
-                <td><strong>{{ field.name }}</strong><div class="dim" style="font-size: 10.5px">{{ field.requiredNote }}</div></td>
-                <td class="mono small">{{ field.code }}</td>
-                <td class="small">{{ groupName(field.group) }}</td>
-                <td class="mono small">{{ field.dataType }}</td>
-                <td class="small">{{ field.businessType || "—" }}</td>
-                <td>{{ field.required ? "是" : "否" }}</td>
-                <td class="mono small">{{ field.dictionary || "—" }}</td>
-                <td class="small">
-                  <span v-if="field.references.groups.length">条件 {{ field.references.groups.length }}</span>
-                  <span v-if="field.references.rules.length"> · 规则 {{ field.references.rules.length }}</span>
-                  <span v-if="!field.references.groups.length && !field.references.rules.length" class="dim">—</span>
+                <td>
+                  <div class="lq-cell-title" :title="field.name">{{ field.name }}</div>
+                  <div class="lq-cell-code" :title="field.code">{{ field.code }}</div>
                 </td>
-                <td><span class="tag" :class="field.status === 'ACTIVE' ? 'green' : 'muted'">{{ field.status === "ACTIVE" ? "启用" : "停用" }}</span></td>
-                <td class="num">
+                <td>
+                  <template v-if="field.standardCode">
+                    <button
+                      type="button"
+                      class="lq-link lq-cell-title lq-truncate"
+                      :title="standardLabel(field.standardCode)"
+                      @click="openStandardDetail(field.standardCode)"
+                    >{{ standardLabel(field.standardCode) }}</button>
+                    <div class="lq-cell-code lq-truncate" :title="field.standardCode">{{ field.standardCode }}</div>
+                    <span v-if="standardInvalid(field)" class="tag red" title="数据标准不存在或已失效">标准已失效</span>
+                    <span
+                      v-else-if="standardMismatch(field).length"
+                      class="tag amber"
+                      :title="standardMismatch(field).join('；')"
+                    >与标准不一致</span>
+                  </template>
+                  <span v-else class="tag amber">未绑定</span>
+                </td>
+                <td>
+                  <div class="lq-cell-title lq-truncate" :title="groupName(field.group)">{{ groupName(field.group) }}</div>
+                  <div class="lq-cell-meta lq-truncate" :title="[field.dataType, field.businessType].filter(Boolean).join(' · ')">
+                    <span class="mono">{{ field.dataType }}</span>
+                    <template v-if="field.businessType"><span class="dim"> · </span>{{ field.businessType }}</template>
+                  </div>
+                </td>
+                <td>
+                  <div class="lq-cell-meta lq-truncate" :title="'必填 ' + (field.required ? '是' : '否') + (field.requiredNote ? ' · ' + field.requiredNote : '')">
+                    必填 <b>{{ field.required ? "是" : "否" }}</b>
+                    <template v-if="field.requiredNote"><span class="dim"> · {{ field.requiredNote }}</span></template>
+                  </div>
+                  <div class="lq-cell-meta lq-truncate" :title="field.dictionary || '未设置码值字典'">
+                    <span class="dim">字典 </span><span class="mono">{{ field.dictionary || "—" }}</span>
+                  </div>
+                </td>
+                <td>
+                  <div class="lq-refs">
+                    <span v-if="field.references.groups.length" class="tag brand" :title="'产品组识别条件引用 ' + field.references.groups.length + ' 处'">条件 {{ field.references.groups.length }}</span>
+                    <span v-if="field.references.rules.length" class="tag blue" :title="'规则引用 ' + field.references.rules.length + ' 处'">规则 {{ field.references.rules.length }}</span>
+                    <span v-if="!field.references.groups.length && !field.references.rules.length" class="dim">无</span>
+                  </div>
+                  <span class="tag" :class="field.status === 'ACTIVE' ? 'green' : 'muted'">{{ field.status === "ACTIVE" ? "启用" : "停用" }}</span>
+                </td>
+                <td class="num lq-row-actions">
                   <button type="button" class="btn sm" @click="openFieldEdit(field)">编辑</button>
                   <button type="button" class="btn sm danger" @click="removeField(field)">删除</button>
                 </td>
@@ -891,6 +1097,9 @@ onMounted(load);
     </div>
 
     <div v-else-if="tab === 'rules'">
+      <p class="notice warn">
+        <b>计算口径：</b>{{ calculationNote }}
+      </p>
       <div class="panel">
         <div class="panel-head">
           <h3>规则配置</h3>
@@ -935,16 +1144,19 @@ onMounted(load);
               </div>
               <div class="panel-body tight">
                 <table class="tbl">
-                  <thead><tr><th>规则编号</th><th>规则名称</th><th>类型</th><th class="num">优先级</th><th>输入变量</th><th>输出变量</th><th>适用</th></tr></thead>
+                  <thead><tr><th>规则编号</th><th>规则名称</th><th>类型</th><th class="num">优先级</th><th>输入变量</th><th>输出变量</th><th>适用</th><th class="num">操作</th></tr></thead>
                   <tbody>
                     <tr v-for="rule in pack.rules" :key="rule.id">
                       <td class="mono small">{{ rule.id }}</td>
                       <td>{{ rule.name }}</td>
-                      <td class="small">{{ rule.ruleTypeName || rule.ruleType }}</td>
+                      <td class="small"><span class="lq-rule-type-text" :title="rule.ruleTypeName || rule.ruleType">{{ rule.ruleTypeName || rule.ruleType }}</span></td>
                       <td class="num mono">{{ rule.priority }}</td>
                       <td class="mono small">{{ (rule.inputs || []).join(", ") || "—" }}</td>
                       <td class="mono small">{{ (rule.outputs || []).join(", ") || "—" }}</td>
                       <td><span class="tag" :class="rule.applicable === false ? 'muted' : 'green'">{{ rule.applicable === false ? "本产品不适用" : "适用" }}</span></td>
+                      <td class="num lq-row-actions">
+                        <button type="button" class="btn sm" @click="openRuleEditor(rule)">{{ rule.conditionMode === "STRUCTURED" ? "编辑" : "查看" }}</button>
+                      </td>
                     </tr>
                   </tbody>
                 </table>
@@ -1101,6 +1313,34 @@ onMounted(load);
 
     <Drawer :open="fieldOpen" :title="fieldEditingCode ? '编辑标准字段' : '新增标准字段'" wide @close="fieldOpen = false">
       <p v-if="fieldError" class="notice danger">{{ fieldError }}</p>
+      <div class="field">
+        <label>数据标准</label>
+        <div class="inline-fields">
+          <select :value="fieldForm.standardCode" style="flex: 1" @change="selectFieldStandard">
+            <option value="">不绑定（沿用字段自身类型和字典）</option>
+            <option v-for="standard in activeStandards" :key="standard.standardCode" :value="standard.standardCode">
+              {{ standard.label }}（{{ standard.standardCode }}）
+            </option>
+            <option v-if="fieldForm.standardCode && !selectedStandard" :value="fieldForm.standardCode">
+              {{ fieldForm.standardCode }}（已失效）
+            </option>
+          </select>
+          <button v-if="fieldForm.standardCode" type="button" class="btn sm" @click="clearFieldStandard">解除绑定</button>
+        </div>
+        <div v-if="selectedStandard" class="lq-standard-inherit">
+          <span class="tag">{{ selectedStandard.dataType }}</span>
+          <span>{{ selectedStandard.valueType }}</span>
+          <span>字典 {{ selectedStandard.dictionary || "无" }}</span>
+          <span>单位 {{ selectedStandard.unit || "—" }}</span>
+          <span>精度 {{ selectedStandard.precision == null ? "—" : selectedStandard.precision }}</span>
+        </div>
+        <p v-if="currentFieldMismatch.length" class="notice warn" style="margin-top: 8px">
+          与标准不一致：{{ currentFieldMismatch.join("；") }}。允许保存，但完整性检查会提示。
+        </p>
+        <p v-if="fieldForm.standardCode" class="hint">数据类型、值域和字典由数据标准决定；单位、精度和说明可按本产品覆盖。</p>
+        <p v-else-if="activeStandards.length" class="hint">建议绑定数据标准；绑定后字段继承类型、值域、字典、单位和精度。</p>
+        <p v-else class="hint">当前版本还没有可用的数据标准。<button type="button" class="lq-link" @click="openStandardsPage">去数据标准页维护</button></p>
+      </div>
       <div class="grid c2">
         <div class="field"><label>字段编码</label><input v-model="fieldForm.code" :disabled="!!fieldEditingCode" placeholder="如 amount" /></div>
         <div class="field"><label>字段名称</label><input v-model="fieldForm.name" placeholder="如 业务金额" /></div>
@@ -1111,7 +1351,7 @@ onMounted(load);
           </select>
         </div>
         <div class="field"><label>数据类型</label>
-          <select v-model="fieldForm.dataType"><option v-for="type in DATA_TYPES" :key="type" :value="type">{{ type }}</option></select>
+          <select v-model="fieldForm.dataType" :disabled="!!fieldForm.standardCode"><option v-for="type in DATA_TYPES" :key="type" :value="type">{{ type }}</option></select>
         </div>
         <div class="field"><label>业务类型</label>
           <select v-model="fieldForm.businessType"><option value="">未指定</option><option v-for="type in BUSINESS_TYPES" :key="type" :value="type">{{ type }}</option></select>
@@ -1122,11 +1362,15 @@ onMounted(load);
         <div class="field"><label>单位</label><input v-model="fieldForm.unit" placeholder="HKD / % / 天" /></div>
         <div class="field"><label>精度</label><input v-model.number="fieldForm.precision" type="number" /></div>
         <div class="field"><label>值域类型</label>
-          <select v-model="fieldForm.valueType"><option v-for="type in VALUE_TYPES" :key="type" :value="type">{{ type }}</option></select>
+          <select v-model="fieldForm.valueType" :disabled="!!fieldForm.standardCode"><option v-for="type in VALUE_TYPES" :key="type" :value="type">{{ type }}</option></select>
         </div>
         <div class="field"><label>码值字典</label>
-          <select v-model="fieldForm.dictionary">
+          <select v-model="fieldForm.dictionary" :disabled="!!fieldForm.standardCode">
             <option value="">无</option>
+            <option
+              v-if="fieldForm.dictionary && !dictionaries.some((dict) => dict.code === fieldForm.dictionary)"
+              :value="fieldForm.dictionary"
+            >{{ fieldForm.dictionary }}（标准字典）</option>
             <option v-for="dict in dictionaries" :key="dict.code" :value="dict.code">{{ dict.name }}（{{ dict.code }}）</option>
           </select>
         </div>
@@ -1145,7 +1389,11 @@ onMounted(load);
           <select v-model="fieldForm.status"><option value="ACTIVE">启用</option><option value="DISABLED">停用</option></select>
         </div>
       </div>
-      <div class="field"><label>枚举值（逗号分隔，仅无字典时使用）</label><input v-model="fieldForm.enumText" /></div>
+      <div class="field">
+        <label>枚举值（逗号分隔，仅无字典时使用）</label>
+        <input v-model="fieldForm.enumText" :disabled="!!fieldForm.standardCode" />
+        <p v-if="fieldForm.standardCode" class="hint">枚举值由数据标准决定，解除绑定后可编辑。</p>
+      </div>
       <div class="field"><label>字段说明</label><textarea v-model="fieldForm.description" rows="2"></textarea></div>
       <div v-if="fieldEditingCode" class="panel">
         <div class="panel-head"><h3>引用情况</h3></div>
@@ -1160,6 +1408,14 @@ onMounted(load);
         <button type="button" class="btn primary" :disabled="fieldSaving" @click="saveField">{{ fieldSaving ? "保存中…" : "保存" }}</button>
       </template>
     </Drawer>
+
+    <LiquidityStandardDrawer
+      :open="!!standardDetail"
+      :standard="standardDetail"
+      :dictionaries="dictionaries"
+      read-only
+      @close="standardDetail = null"
+    />
 
     <Drawer :open="dictOpen" title="码值字典" wide @close="dictOpen = false">
       <p v-if="dictError" class="notice danger">{{ dictError }}</p>
@@ -1279,6 +1535,15 @@ onMounted(load);
       </template>
     </Drawer>
 
+    <LiquidityRuleEditor
+      :open="ruleEditorOpen"
+      :rule-id="ruleEditorId"
+      :jurisdiction="jurisdiction"
+      :version="version"
+      @close="ruleEditorOpen = false"
+      @saved="onRuleSaved"
+    />
+
     <Drawer :open="completenessOpen" title="配置完整性" wide @close="completenessOpen = false">
       <div class="lq-progress" style="margin-bottom: 14px">
         <div class="lq-progress-bar" :class="{ ok: completeness.score >= 100 }"><i :style="{ width: completeness.score + '%' }"></i></div>
@@ -1313,12 +1578,15 @@ onMounted(load);
 .lq-tabs button { border: 1px solid var(--line); background: #fff; border-radius: 999px; padding: 5px 12px; font-size: 12px; color: #475569; }
 .lq-tabs button.on { background: var(--accent-soft); border-color: #a9cdbf; color: #134e3a; font-weight: 600; }
 .lq-field-layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 12px; align-items: start; }
+.lq-standard-inherit { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 8px; padding: 7px 9px; border: 1px dashed var(--line); border-radius: 7px; background: #fbfdfc; font-size: 11.5px; color: #475569; }
 .lq-rules-layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 12px; align-items: start; }
 .lq-group-tree .panel-body, .lq-scope-nav .panel-body { display: flex; flex-direction: column; gap: 4px; }
 .lq-tree-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; border: 0; background: none; text-align: left; padding: 6px 8px; border-radius: 6px; font-size: 12px; color: #334155; cursor: pointer; }
 .lq-tree-item:hover { background: #f1f5f9; }
 .lq-tree-item.on { background: var(--accent-soft); color: #134e3a; font-weight: 600; }
 .lq-tree-item b { font-size: 11px; color: var(--muted); }
+.lq-link { border: 0; background: none; padding: 0; color: #1d4ed8; font: inherit; font-size: 11.5px; text-align: left; cursor: pointer; }
+.lq-link:hover { text-decoration: underline; }
 .lq-tree-actions { display: flex; gap: 4px; margin-top: 6px; flex-wrap: wrap; }
 .lq-preview-layout { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 12px; align-items: start; }
 .lq-flow { display: flex; flex-direction: column; gap: 8px; }
@@ -1366,29 +1634,68 @@ onMounted(load);
 .lq-crumb .sep { color: #cbd5e1; }
 .lq-crumb .current { color: #334155; font-weight: 600; }
 
-/* 标准字段清单紧凑化 */
-.lq-fields-table { table-layout: fixed; font-size: 11px; }
+/* 标准字段清单：6 列紧凑布局。长文本统一省略，并用 title 保留完整内容提示。 */
+.lq-fields-head { flex-wrap: wrap; row-gap: 8px; }
+.lq-fields-head-text { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.lq-fields-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto; }
+.lq-field-search { width: 200px !important; min-width: 160px; flex: 0 0 200px; }
+.lq-fields-table { table-layout: fixed; width: 100%; font-size: 11.5px; }
 .lq-fields-table th {
-  padding: 6px 7px;
+  padding: 7px 8px;
   font-size: 10.5px;
   line-height: 1.3;
   white-space: nowrap;
   background: #f8fafc;
 }
 .lq-fields-table td {
-  padding: 5px 7px;
-  font-size: 10.5px;
-  line-height: 1.35;
-  vertical-align: middle;
+  padding: 6px 8px;
+  font-size: 11px;
+  line-height: 1.4;
+  vertical-align: top;
 }
-.lq-fields-table td strong { font-size: 11.5px; font-weight: 600; }
-.lq-fields-table td .mono,
-.lq-fields-table td .small { font-size: 10.5px; }
-.lq-fields-table .tag { padding: 0 6px; font-size: 9.5px; }
-.lq-fields-table .btn.sm {
-  padding: 1px 6px;
-  font-size: 10px;
-  margin-left: 2px;
+.lq-fields-table td > * + * { margin-top: 2px; }
+.lq-cell-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #1f2937;
+  line-height: 1.35;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lq-cell-code {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: #64748b;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lq-cell-meta {
+  font-size: 10.5px;
+  color: #475569;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lq-cell-meta b { font-weight: 600; color: #334155; }
+.lq-fields-table .lq-link.lq-cell-title {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  color: #1d4ed8;
+}
+.lq-truncate { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lq-refs { display: flex; flex-wrap: wrap; gap: 3px; }
+.lq-fields-table .tag { padding: 0 5px; font-size: 9.5px; line-height: 1.6; }
+.lq-rule-type-text { display: inline-block; max-width: 118px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.lq-row-actions { white-space: nowrap; }
+.lq-row-actions .btn.sm { padding: 1px 5px !important; font-size: 10.5px !important; margin-left: 0; line-height: 1.5; }
+.lq-row-actions .btn.sm + .btn.sm { margin-left: 3px; }
+@media (max-width: 1500px) {
+  .lq-field-layout { grid-template-columns: 190px minmax(0, 1fr); }
+  .lq-fields-tools { flex: 1 1 100%; margin-left: 0; }
 }
 </style>

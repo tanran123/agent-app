@@ -4,13 +4,18 @@ import cors from "@koa/cors";
 import bodyParser from "koa-bodyparser";
 import { Readable } from "node:stream";
 import { query } from "./db.js";
-import { annotatedUpload, applyMeasureChoices, auditWorkbook, classifyUpload, detectMeasureProducts, mapMeasureFields, measureDemo, measureProductCatalog, measureTemplateDownload, readClassifyTrace, readMeasureImportBatch, readMeasureRun, readUploadedWorkbook, saveMeasureRun, weightUpload } from "./measure.js";
+import { annotatedUpload, applyMeasureChoices, auditWorkbook, classifyUpload, detectMeasureProducts, mapMeasureFields, measureDemo, measureProductCatalog, measureTemplateDownload, readClassifyTrace, readMeasureImportBatch, readMeasureRun, readUploadedWorkbook, saveMeasureRun, uploadOwner, weightUpload } from "./measure.js";
 import { paperView, uploadSamples } from "./paper.js";
 import {
   archiveSubtask, createRwaTask, createSubtask, deleteRwaTask, deleteSubtask, getRwaTask,
   listRwaTasks, readRwaTaskReadiness, updateRwaTask, updateSubtask
 } from "./tasks.js";
 import { trialEad } from "./ead.js";
+import {
+  getLiquidityRule, liquidityRuleDiff, liquidityRuleOptions, liquidityRuleRevisions,
+  rollbackLiquidityRule, saveLiquidityRule, validateLiquidityRule
+} from "./liquidityRuleConfig.js";
+import { trialLiquidityRule } from "./liquidityRuleTrial.js";
 import { checkEadFormula, readEadConfig, saveEadConfig } from "./eadConfig.js";
 import { readCrmConfig, saveCrmConfig } from "./crmConfig.js";
 import { configProducts, productGroupMappings } from "./productStandard.js";
@@ -36,11 +41,13 @@ import {
   updateTask, upsertReference
 } from "./hqla.js";
 import {
-  copyLiquidityProduct, deleteLiquidityDictionary, deleteLiquidityDictionaryItem,
-  deleteLiquidityField, deleteLiquidityFieldGroup, deleteLiquidityGroup, deleteLiquidityProduct,
-  deleteLiquidityRuleScope, getLiquidityProduct, listLiquidityDictionaries,
+  copyLiquidityProduct, deleteLiquidityDataStandard, deleteLiquidityDictionary,
+  deleteLiquidityDictionaryItem, deleteLiquidityField, deleteLiquidityFieldGroup,
+  deleteLiquidityGroup, deleteLiquidityProduct, deleteLiquidityRuleScope, getLiquidityProduct,
+  listLiquidityDataStandards, listLiquidityDictionaries,
   liquidityMeta, liquidityParams, liquidityRules, liquidityVersions, listLiquidityProducts,
-  saveLiquidityDictionary, saveLiquidityDictionaryItem, saveLiquidityField, saveLiquidityFieldGroup,
+  saveLiquidityDataStandard, saveLiquidityDictionary, saveLiquidityDictionaryItem,
+  saveLiquidityField, saveLiquidityFieldGroup,
   saveLiquidityGroup, saveLiquidityProduct, saveLiquidityRuleScope, validateProductGroups
 } from "./liquidity.js";
 import { copyExposureDoc, deleteExposureDoc, exposureChat, exposureDoc, exposureDocs, provisionExposureDocs, saveExposureChat, saveExposureDoc } from "./exposureDocs.js";
@@ -60,6 +67,8 @@ import {
   updateOrg, updateProduct, updateRuleVersion, updateWeightRule
 } from "./ruleWrite.js";
 import { requestContext } from "./requestContext.js";
+import { assertOrg, institutionWhere, recordOperation, requireActor, scopeInstitutions } from "./access.js";
+import { assertSchema, schemaHealth, schemaWarning } from "./health.js";
 import {
   createRuleDocument, deleteRuleDocument, resetProductConfig, ruleDocument, ruleDocuments,
   saveRuleDocument, validateRuleBody, validateRuleDocumentById
@@ -99,6 +108,37 @@ async function requestLlm(ctx) {
 
 function actorOf(ctx) {
   return String(ctx.get("x-rwa-user") || (ctx.request.body || {}).actor || "").trim();
+}
+
+async function measureActor(ctx) {
+  const actor = await requireActor(ctx);
+  const body = ctx.request.body || {};
+  const institution = String(body.institution || ctx.query.institution || "").trim();
+  const jurisdiction = String(body.jurisdiction || ctx.query.jurisdiction || "").trim();
+  if (institution || jurisdiction) assertOrg(actor, institution, jurisdiction);
+  if (body.taskId) {
+    const rows = await query("SELECT id, institution, jurisdiction FROM rwa_task WHERE id = ?", [String(body.taskId)]);
+    if (!rows[0]) ctx.throw(404, "主任务不存在");
+    assertOrg(actor, rows[0].institution, rows[0].jurisdiction);
+  }
+  return actor;
+}
+
+function assertUploadAccess(actor, uploadId) {
+  const owner = uploadOwner(uploadId);
+  if (owner && !actor.allOrgs && !actor.isSuper && owner !== actor.username) {
+    const error = new Error("没有这个上传文件的访问权限");
+    error.status = 403;
+    throw error;
+  }
+}
+
+async function taskAccess(ctx, id) {
+  const actor = await requireActor(ctx);
+  const rows = await query("SELECT id, institution, jurisdiction FROM rwa_task WHERE id = ?", [id]);
+  if (!rows[0]) ctx.throw(404, "主任务不存在");
+  assertOrg(actor, rows[0].institution, rows[0].jurisdiction);
+  return { actor, task: rows[0] };
 }
 
 function org(row) {
@@ -170,7 +210,11 @@ function batch(row) {
     status: row.status,
     ruleVersionId: row.rule_version_id || "",
     snapshotId: row.snapshot_id || "",
-    engineVersion: row.engine_version || ""
+    engineVersion: row.engine_version || "",
+    operator: row.operator || "",
+    taskDeleted: Boolean(row.task_deleted),
+    deletedTaskId: row.deleted_task_id || "",
+    deletedAt: row.deleted_at || ""
   };
 }
 
@@ -188,8 +232,16 @@ function countNodes(doc) {
 }
 
 router.get("/health", async (ctx) => {
-  await query("SELECT 1 AS ok");
-  ctx.body = { ok: true };
+  try {
+    await query("SELECT 1 AS ok");
+    const schema = await schemaHealth({ fresh: ctx.query.fresh === "1" });
+    ctx.status = schema.ok ? 200 : 503;
+    ctx.body = { ok: schema.ok, service: "koa", schema };
+  } catch (err) {
+    if (err && err.status) throw err;
+    ctx.status = 503;
+    ctx.body = { ok: false, service: "koa", error: "数据库不可用", code: "DB_UNAVAILABLE" };
+  }
 });
 
 // QA 隔离探针：只在 QA_PROBE=1 时注册，生产默认不存在这个路由。
@@ -373,9 +425,17 @@ router.post("/orgs/batch-delete", async (ctx) => {
 });
 
 router.get("/dashboard", async (ctx) => {
+  await assertSchema("measure");
+  const actor = await requireActor(ctx);
+  const names = scopeInstitutions(actor);
   const docs = await query("SELECT body FROM exposure_document WHERE id = 1");
   const doc = json(docs[0] && docs[0].body) || { rules: [] };
-  const batches = await query("SELECT * FROM measure_batch ORDER BY created_at DESC, id DESC");
+  const scope = institutionWhere(names);
+  const where = scope.sql ? "COALESCE(task_deleted, 0) = 0 AND " + scope.sql : "COALESCE(task_deleted, 0) = 0";
+  const batches = await query(
+    `SELECT * FROM measure_batch WHERE ${where} ORDER BY created_at DESC, id DESC`,
+    scope.params
+  );
   const published = await query(
     "SELECT version, jurisdiction FROM rule_version WHERE status = 'published' ORDER BY effective_from DESC LIMIT 1"
   );
@@ -385,7 +445,7 @@ router.get("/dashboard", async (ctx) => {
     fieldCount: (doc.fields || []).length,
     version: published[0] || null,
     batches: batches.map(batch),
-    tasks: await listRwaTasks()
+    tasks: await listRwaTasks({ institutions: names })
   };
 });
 
@@ -1420,30 +1480,62 @@ router.post("/product-rules/batch-delete", async (ctx) => {
 });
 
 router.get("/batches/:id", async (ctx) => {
+  await assertSchema("measure");
+  const actor = await requireActor(ctx);
+  const rows = await query("SELECT id, institution, jurisdiction FROM measure_batch WHERE id = ?", [ctx.params.id]);
+  if (!rows[0]) ctx.throw(404, "没有这个计量批次");
+  assertOrg(actor, rows[0].institution, rows[0].jurisdiction);
   const data = await readMeasureRun(ctx.params.id);
   if (!data) ctx.throw(404, "没有这个计量批次");
   ctx.body = data;
 });
 
 router.get("/batches", async (ctx) => {
-  const rows = await query("SELECT * FROM measure_batch ORDER BY base_date DESC, id DESC");
+  await assertSchema("measure");
+  const actor = await requireActor(ctx);
+  const names = scopeInstitutions(actor, ctx.query.institution);
+  const where = ["COALESCE(task_deleted, 0) = 0"];
+  const params = [];
+  const scope = institutionWhere(names);
+  if (scope.sql) { where.push(scope.sql); params.push(...scope.params); }
+  if (ctx.query.jurisdiction) { where.push("jurisdiction = ?"); params.push(String(ctx.query.jurisdiction)); }
+  if (ctx.query.version) { where.push("version = ?"); params.push(String(ctx.query.version)); }
+  const rows = await query(
+    `SELECT * FROM measure_batch WHERE ${where.join(" AND ")} ORDER BY base_date DESC, id DESC`,
+    params
+  );
   ctx.body = rows.map(batch);
 });
 
 router.get("/batches/:id/lines", async (ctx) => {
+  await assertSchema("measure");
+  const actor = await requireActor(ctx);
+  const batchRows = await query("SELECT * FROM measure_batch WHERE id = ?", [ctx.params.id]);
+  if (!batchRows[0]) ctx.throw(404, "没有这个计量批次");
+  const batchRow = batchRows[0];
+  assertOrg(actor, batchRow.institution, batchRow.jurisdiction);
   const rows = await query(
     `SELECT id, loan_id AS loanId, customer_name AS customerName, product_code AS product,
             exposure_class AS exposureClass, weight_text AS weight, ead, rwa, status, detail
      FROM measure_line WHERE batch_id = ? ORDER BY id`,
     [ctx.params.id]
   );
-  ctx.body = rows.map((row) => ({ ...row, ead: Number(row.ead), rwa: Number(row.rwa), detail: json(row.detail) }));
+  const meta = {
+    operator: batchRow.operator || "",
+    ruleVersionId: batchRow.rule_version_id || "",
+    snapshotId: batchRow.snapshot_id || "",
+    createdAt: batchRow.created_at || ""
+  };
+  ctx.body = rows.map((row) => ({ ...meta, ...row, ead: Number(row.ead), rwa: Number(row.rwa), detail: json(row.detail) }));
 });
 
 router.post("/batches", async (ctx) => {
+  await assertSchema("measure");
+  const actor = await requireActor(ctx);
   const body = ctx.request.body || {};
   const name = String(body.name || "").trim();
   if (!name) ctx.throw(400, "请填写计量批次名称");
+  assertOrg(actor, body.institution || "", body.jurisdiction || "");
   const taken = await query("SELECT id FROM measure_batch WHERE name = ? LIMIT 1", [name]);
   if (taken.length) ctx.throw(400, "已经有这个批次名称。每次执行要用不同的批次名称");
   const id = "BATCH-" + new Date().toISOString().slice(0, 10).replace(/-/g, "") + "-" + Math.random().toString(36).slice(2, 6).toUpperCase();
@@ -1459,20 +1551,23 @@ router.post("/batches", async (ctx) => {
   };
   await query(
     `INSERT INTO measure_batch
-      (id, name, institution, jurisdiction, version, base_date, imported, success_count, exception_count, created_at, status)
-     VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?)`,
-    [row.id, row.name, row.institution, row.jurisdiction, row.version, row.baseDate, row.createdAt, row.status]
+      (id, name, institution, jurisdiction, version, base_date, imported, success_count, exception_count, created_at, status, operator)
+     VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?, ?)`,
+    [row.id, row.name, row.institution, row.jurisdiction, row.version, row.baseDate, row.createdAt, row.status, actor.username]
   );
   const ruleVersionId = await resolveVersionRef(row.version, row.jurisdiction);
   if (ruleVersionId) await query("UPDATE measure_batch SET rule_version_id = ? WHERE id = ?", [ruleVersionId, row.id]);
-  ctx.body = { ...row, imported: 0, success: 0, exception: 0, onEad: 0, offEad: 0, ead: 0, rwa: 0 };
+  await recordOperation(actor, "新建计量批次", row.id, `批次 ${row.name}，机构 ${row.institution}`);
+  ctx.body = { ...row, imported: 0, success: 0, exception: 0, onEad: 0, offEad: 0, ead: 0, rwa: 0, operator: actor.username };
 });
 
 router.get("/measure", async (ctx) => {
+  await measureActor(ctx);
   ctx.body = await measureDemo();
 });
 
 router.get("/measure/product-catalog", async (ctx) => {
+  await measureActor(ctx);
   ctx.body = await measureProductCatalog({
     version: String(ctx.query.version || ""),
     jurisdiction: String(ctx.query.jurisdiction || ""),
@@ -1481,6 +1576,7 @@ router.get("/measure/product-catalog", async (ctx) => {
 });
 
 router.get("/measure/template.xlsx", async (ctx) => {
+  await measureActor(ctx);
   const file = await measureTemplateDownload({
     version: String(ctx.query.version || ""),
     jurisdiction: String(ctx.query.jurisdiction || ""),
@@ -1493,74 +1589,115 @@ router.get("/measure/template.xlsx", async (ctx) => {
 });
 
 router.get("/measure/import-batches/:id", async (ctx) => {
-  ctx.body = await readMeasureImportBatch(ctx.params.id);
+  const actor = await requireActor(ctx);
+  const data = await readMeasureImportBatch(ctx.params.id);
+  if (data.taskId) {
+    const rows = await query("SELECT institution, jurisdiction FROM rwa_task WHERE id = ?", [data.taskId]);
+    if (rows[0]) assertOrg(actor, rows[0].institution, rows[0].jurisdiction);
+  }
+  ctx.body = data;
 });
 
 router.get("/rwa-tasks/readiness", async (ctx) => {
+  await requireActor(ctx);
   ctx.body = await readRwaTaskReadiness(ctx.query.version || "", ctx.query.jurisdiction || "");
 });
 
 router.get("/rwa-tasks", async (ctx) => {
+  const actor = await requireActor(ctx);
+  const names = scopeInstitutions(actor, ctx.query.institution);
   ctx.body = await listRwaTasks({
     page: ctx.query.page,
     pageSize: ctx.query.pageSize,
     q: String(ctx.query.q || ""),
     jurisdiction: String(ctx.query.jurisdiction || ""),
     version: String(ctx.query.version || ""),
-    institution: String(ctx.query.institution || ""),
     status: String(ctx.query.status || ""),
     from: String(ctx.query.from || ""),
-    to: String(ctx.query.to || "")
+    to: String(ctx.query.to || ""),
+    institutions: names
   });
 });
 
 router.post("/rwa-tasks", async (ctx) => {
+  const actor = await requireActor(ctx);
+  const body = ctx.request.body || {};
+  assertOrg(actor, body.institution || "", body.jurisdiction || "");
   ctx.status = 201;
-  ctx.body = await createRwaTask(ctx.request.body || {});
+  const task = await createRwaTask(body);
+  await recordOperation(actor, "创建主任务", task.id, `机构 ${body.institution || ""}，版本 ${body.version || ""}，基准日 ${body.baseDate || ""}`);
+  ctx.body = task;
 });
 
 router.get("/rwa-tasks/:id", async (ctx) => {
+  await taskAccess(ctx, ctx.params.id);
   ctx.body = await getRwaTask(ctx.params.id);
 });
 
 router.put("/rwa-tasks/:id", async (ctx) => {
+  const { actor } = await taskAccess(ctx, ctx.params.id);
   ctx.body = await updateRwaTask(ctx.params.id, ctx.request.body || {});
+  await recordOperation(actor, "更新主任务", ctx.params.id, "更新主任务名称或基准日");
 });
 
 router.delete("/rwa-tasks/:id", async (ctx) => {
-  ctx.body = await deleteRwaTask(ctx.params.id);
+  const { actor } = await taskAccess(ctx, ctx.params.id);
+  const result = await deleteRwaTask(ctx.params.id);
+  await recordOperation(actor, "删除主任务", ctx.params.id, `保留批次 ${result.retainedBatches || 0} 个，共用未标记 ${result.sharedBatches || 0} 个`);
+  ctx.body = result;
 });
 
 router.post("/rwa-tasks/:id/subs", async (ctx) => {
+  const { actor } = await taskAccess(ctx, ctx.params.id);
   ctx.status = 201;
   ctx.body = await createSubtask(ctx.params.id, ctx.request.body || {});
+  await recordOperation(actor, "新增子任务", ctx.params.id, `子任务 ${ctx.body && ctx.body.id ? ctx.body.id : ""}`);
 });
 
 router.put("/rwa-tasks/:id/subs/:subId", async (ctx) => {
+  const { actor } = await taskAccess(ctx, ctx.params.id);
   ctx.body = await updateSubtask(ctx.params.id, ctx.params.subId, ctx.request.body || {});
+  await recordOperation(actor, "更新子任务", ctx.params.subId, `主任务 ${ctx.params.id}`);
 });
 
 router.delete("/rwa-tasks/:id/subs/:subId", async (ctx) => {
+  const { actor } = await taskAccess(ctx, ctx.params.id);
   ctx.body = await deleteSubtask(ctx.params.id, ctx.params.subId);
+  await recordOperation(actor, "删除子任务", ctx.params.subId, `主任务 ${ctx.params.id}`);
 });
 
 router.post("/rwa-tasks/:id/subs/:subId/archive", async (ctx) => {
-  ctx.body = await archiveSubtask(ctx.params.id, ctx.params.subId, ctx.request.body || {});
+  const { actor } = await taskAccess(ctx, ctx.params.id);
+  const body = ctx.request.body || {};
+  ctx.body = await archiveSubtask(ctx.params.id, ctx.params.subId, body);
+  if (!ctx.body || !ctx.body.alreadyArchived) {
+    await recordOperation(actor, "归档计量批次", ctx.params.subId, `主任务 ${ctx.params.id}，批次 ${body.batchId || ""}`);
+  }
 });
 router.post("/rwa-tasks/:id/subs/:subId/hqla/open", async (ctx) => {
+  const { actor } = await taskAccess(ctx, ctx.params.id);
   const body = ctx.request.body || {};
-  ctx.body = await openHqlaTask(ctx.params.id, ctx.params.subId, body.actor || "");
+  ctx.body = await openHqlaTask(ctx.params.id, ctx.params.subId, body.actor || actor.username);
+  await recordOperation(actor, "打开LCR任务", ctx.params.subId, `主任务 ${ctx.params.id}`);
 });
 
 router.post("/measure/runs", async (ctx) => {
-  ctx.body = await saveMeasureRun(ctx.request.body || {});
+  await assertSchema("measure");
+  const actor = await measureActor(ctx);
+  const body = ctx.request.body || {};
+  ctx.body = await saveMeasureRun({ ...body, actor: actor.username });
 });
 
 router.post("/measure/workbook", async (ctx) => {
-  ctx.body = await readUploadedWorkbook(ctx.request.body || {});
+  const actor = await measureActor(ctx);
+  const body = ctx.request.body || {};
+  body.owner = actor.username;
+  ctx.body = await readUploadedWorkbook(body);
 });
 
 router.get("/measure/workbook.xlsx", async (ctx) => {
+  const actor = await requireActor(ctx);
+  assertUploadAccess(actor, ctx.query.uploadId);
   const file = annotatedUpload(ctx.query.uploadId);
   ctx.set("content-type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
   ctx.set("content-disposition", "attachment; filename*=UTF-8''" + encodeURIComponent(file.filename));
@@ -1568,28 +1705,44 @@ router.get("/measure/workbook.xlsx", async (ctx) => {
 });
 
 router.post("/measure/apply", async (ctx) => {
-  ctx.body = await applyMeasureChoices(ctx.request.body || {});
+  const actor = await measureActor(ctx);
+  const body = ctx.request.body || {};
+  if (body.uploadId) assertUploadAccess(actor, body.uploadId);
+  body.owner = actor.username;
+  ctx.body = await applyMeasureChoices(body);
 });
 
 router.post("/measure/map", async (ctx) => {
-  ctx.body = await mapMeasureFields(ctx.request.body || {});
+  const actor = await measureActor(ctx);
+  const body = ctx.request.body || {};
+  if (body.uploadId) assertUploadAccess(actor, body.uploadId);
+  ctx.body = await mapMeasureFields(body);
 });
 
 router.post("/measure/products", async (ctx) => {
-  ctx.body = await detectMeasureProducts(ctx.request.body || {});
+  const actor = await measureActor(ctx);
+  const body = ctx.request.body || {};
+  if (body.uploadId) assertUploadAccess(actor, body.uploadId);
+  ctx.body = await detectMeasureProducts(body);
 });
 
 router.post("/measure/classify", async (ctx) => {
+  const actor = await measureActor(ctx);
   const body = ctx.request.body || {};
+  assertUploadAccess(actor, body.uploadId);
   ctx.body = await classifyUpload(body.uploadId, body.version || "", body.snapshotId || "");
 });
 
 router.post("/measure/weight", async (ctx) => {
+  const actor = await measureActor(ctx);
   const body = ctx.request.body || {};
+  assertUploadAccess(actor, body.uploadId);
   ctx.body = await weightUpload(body.uploadId, body.version || "", body.snapshotId || "");
 });
 
 router.get("/measure/classify/trace/:uploadId/:file", async (ctx) => {
+  const actor = await requireActor(ctx);
+  assertUploadAccess(actor, ctx.params.uploadId);
   ctx.type = "text/markdown; charset=utf-8";
   ctx.body = readClassifyTrace(ctx.params.uploadId, ctx.params.file);
 });
@@ -1745,8 +1898,14 @@ router.get("/liquidity/versions", async (ctx) => {
   ctx.body = await liquidityVersions(String(ctx.query.jurisdiction || ""));
 });
 router.get("/liquidity/meta", async (ctx) => { ctx.body = await liquidityMeta(ctx.query); });
-router.get("/liquidity/products", async (ctx) => { ctx.body = await listLiquidityProducts(ctx.query); });
-router.get("/liquidity/products/:code", async (ctx) => { ctx.body = await getLiquidityProduct(ctx.params.code, ctx.query); });
+router.get("/liquidity/products", async (ctx) => {
+  const actor = await requireActor(ctx);
+  ctx.body = await listLiquidityProducts(ctx.query, actor);
+});
+router.get("/liquidity/products/:code", async (ctx) => {
+  const actor = await requireActor(ctx);
+  ctx.body = await getLiquidityProduct(ctx.params.code, ctx.query, actor);
+});
 router.post("/liquidity/products", async (ctx) => { ctx.status = 201; ctx.body = await saveLiquidityProduct(ctx.request.body || {}); });
 router.post("/liquidity/products/:code/copy", async (ctx) => {
   ctx.status = 201;
@@ -1796,8 +1955,58 @@ router.put("/liquidity/products/:code/fields/:fieldCode", async (ctx) => {
 router.delete("/liquidity/products/:code/fields/:fieldCode", async (ctx) => {
   ctx.body = await deleteLiquidityField(ctx.params.code, ctx.params.fieldCode, ctx.query);
 });
-router.get("/liquidity/rules", async (ctx) => { ctx.body = await liquidityRules(ctx.query); });
-router.get("/liquidity/params", async (ctx) => { ctx.body = await liquidityParams(ctx.query); });
+router.get("/liquidity/data-standards", async (ctx) => { ctx.body = await listLiquidityDataStandards(ctx.query); });
+router.post("/liquidity/data-standards", async (ctx) => {
+  ctx.status = 201;
+  ctx.body = await saveLiquidityDataStandard(ctx.request.body || {});
+});
+router.put("/liquidity/data-standards/:standardCode", async (ctx) => {
+  const body = ctx.request.body || {};
+  ctx.body = await saveLiquidityDataStandard({ ...body, originalCode: body.originalCode || ctx.params.standardCode });
+});
+router.delete("/liquidity/data-standards/:standardCode", async (ctx) => {
+  ctx.body = await deleteLiquidityDataStandard(ctx.params.standardCode, ctx.query);
+});
+router.get("/liquidity/rules", async (ctx) => {
+  const actor = await requireActor(ctx);
+  ctx.body = await liquidityRules(ctx.query, actor);
+});
+router.get("/liquidity/rules/options", async (ctx) => {
+  const actor = await requireActor(ctx);
+  ctx.body = await liquidityRuleOptions(ctx.query, actor);
+});
+router.get("/liquidity/rules/:ruleId", async (ctx) => {
+  const actor = await requireActor(ctx);
+  ctx.body = await getLiquidityRule(ctx.params.ruleId, ctx.query, actor);
+});
+router.post("/liquidity/rules/:ruleId/trial-run", async (ctx) => {
+  const actor = await requireActor(ctx);
+  ctx.body = await trialLiquidityRule(ctx.params.ruleId, ctx.request.body || {}, actor);
+});
+router.post("/liquidity/rules/:ruleId/validate", async (ctx) => {
+  const actor = await requireActor(ctx);
+  ctx.body = await validateLiquidityRule(ctx.params.ruleId, ctx.request.body || {}, ctx.query, actor);
+});
+router.put("/liquidity/rules/:ruleId", async (ctx) => {
+  const actor = await requireActor(ctx);
+  ctx.body = await saveLiquidityRule(ctx.params.ruleId, ctx.request.body || {}, actor);
+});
+router.get("/liquidity/rules/:ruleId/revisions", async (ctx) => {
+  const actor = await requireActor(ctx);
+  ctx.body = await liquidityRuleRevisions(ctx.params.ruleId, ctx.query, actor);
+});
+router.get("/liquidity/rules/:ruleId/diff", async (ctx) => {
+  const actor = await requireActor(ctx);
+  ctx.body = await liquidityRuleDiff(ctx.params.ruleId, ctx.query, actor);
+});
+router.post("/liquidity/rules/:ruleId/rollback", async (ctx) => {
+  const actor = await requireActor(ctx);
+  ctx.body = await rollbackLiquidityRule(ctx.params.ruleId, ctx.request.body || {}, actor);
+});
+router.get("/liquidity/params", async (ctx) => {
+  const actor = await requireActor(ctx);
+  ctx.body = await liquidityParams(ctx.query, actor);
+});
 router.get("/liquidity/dictionaries", async (ctx) => { ctx.body = await listLiquidityDictionaries(ctx.query); });
 router.post("/liquidity/dictionaries", async (ctx) => {
   ctx.status = 201;
@@ -1917,19 +2126,26 @@ router.post("/hqla/inspect-workbook", async (ctx) => { ctx.body = await inspectW
 router.post("/hqla/parse-workbook", async (ctx) => { ctx.body = await parseWorkbook(ctx.request.body || {}); });
 
 app.use(cors());
-app.use(bodyParser({ jsonLimit: "32mb" }));
-app.use((ctx, next) => requestContext.run({ owner: String(ctx.get("x-rwa-user") || "") }, next));
 app.use(async (ctx, next) => {
   try {
     await next();
   } catch (err) {
+    if (err && (err.type === "entity.parse.failed" || (Number(err.status) === 400 && /JSON/i.test(String(err.message || ""))))) {
+      ctx.status = 400;
+      ctx.body = { error: "请求体不是有效的 JSON" };
+      return;
+    }
     const status = Number(err.status) || 500;
     ctx.status = status;
-    if (status >= 500) console.error(err);
-    ctx.body = { error: status >= 500 ? "服务异常" : (err.message || "服务异常") };
+    if (status >= 500 && status !== 503) console.error(err);
+    const body = { error: status >= 500 && status !== 503 ? "服务异常" : (err.message || "服务异常") };
+    if ((status < 500 || status === 503) && err && err.code) body.code = err.code;
+    if ((status < 500 || status === 503) && err && err.data !== undefined) body.data = err.data;
+    ctx.body = body;
   }
 });
-
+app.use(bodyParser({ jsonLimit: "32mb" }));
+app.use((ctx, next) => requestContext.run({ owner: String(ctx.get("x-rwa-user") || "") }, next));
 // V3.5 是唯一正式配置体系。旧表保留读取用于历史版本，但不再接受写入。
 const LEGACY_WRITE = /^\/api\/(products|field-mappings|weights|weight-rules|bank-grades|mo-weights|crm|product-rules|ccf|exposure-class)(\/|$)/;
 const LEGACY_TREE_WRITE = /^\/api\/exposure-tree\/(copy|delete|save|provision)$/;
@@ -1940,8 +2156,28 @@ app.use(async (ctx, next) => {
   await next();
 });
 
+app.use(async (ctx, next) => {
+  await next();
+  if (ctx.status === 404 && !ctx.body) {
+    ctx.status = 404;
+    ctx.body = { error: "接口不存在" };
+    ctx.type = "application/json; charset=utf-8";
+  } else if (ctx.status === 405) {
+    ctx.status = 405;
+    ctx.body = { error: "不支持该请求方法" };
+    ctx.type = "application/json; charset=utf-8";
+  }
+});
+
 app.use(router.routes());
 app.use(router.allowedMethods());
+
+schemaHealth({ fresh: true })
+  .then((report) => {
+    const warning = schemaWarning(report);
+    if (warning) console.warn(warning);
+  })
+  .catch((err) => console.warn("[schema-health] 检查失败：" + err.message));
 
 const port = Number(process.env.PORT || 8780);
 app.listen(port, "127.0.0.1", () => {

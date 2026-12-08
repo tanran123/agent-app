@@ -3,7 +3,7 @@ import { ref } from "vue";
 import { createProductRule, deleteProductRule, deleteProductRules, fetchProductRules, saveProductRule } from "@/api/exposure";
 import { useContext } from "@/composables/useContext";
 import { runBatch, useBatchNote, usePick } from "@/composables/usePick";
-import { fetchProducts } from "@/api/product";
+import { fetchProductStandardProducts } from "@/api/product";
 import AsyncView from "@/components/AsyncView.vue";
 import RuleForm from "@/components/RuleForm.vue";
 import { fillForm, finishSave, useAgentForm } from "@/composables/useAgentForm";
@@ -19,7 +19,7 @@ const pick = usePick();
 const batch = useBatchNote();
 const listed = ref([]);
 const load = async () => {
-  const [products, rules] = await Promise.all([fetchProducts(), fetchProductRules()]);
+  const [products, rules] = await Promise.all([fetchProductStandardProducts(scopeVersion.value), fetchProductRules()]);
   const version = scopeVersion.value;
   const scoped = products.filter((item) => item.ruleVersion === version);
   listed.value = scoped;

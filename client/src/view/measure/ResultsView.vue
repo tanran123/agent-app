@@ -16,6 +16,32 @@ async function loadMeasure() {
   const batches = (list || [])
     .filter((row) => row.jurisdiction === session.jurisdiction && row.version === scopeVersion.value)
     .sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+  // 已随任务删除的批次默认不出现在列表里；按批次 ID 直接打开时仍要能查到，供审计追溯。
+  if (batchId.value && !batches.some((row) => row.id === batchId.value)) {
+    try {
+      const detail = await fetchBatch(batchId.value);
+      batches.unshift({
+        id: detail.batchId,
+        name: detail.name,
+        institution: detail.institution,
+        jurisdiction: detail.jurisdiction,
+        version: detail.version,
+        baseDate: detail.baseDate,
+        createdAt: detail.createdAt,
+        status: detail.status,
+        taskDeleted: detail.taskDeleted,
+        deletedTaskId: detail.deletedTaskId,
+        deletedAt: detail.deletedAt,
+        imported: 0,
+        success: (detail.results || []).length,
+        exception: (detail.results || []).filter((row) => row.status === "exception").length,
+        ead: detail.summary ? detail.summary.ead : 0,
+        rwa: detail.summary ? detail.summary.rwa : 0
+      });
+    } catch {
+      // 批次不存在时保持空结果，不在页面上额外报错。
+    }
+  }
   const details = await Promise.all(batches.map((row) => fetchBatch(row.id)));
   const products = {};
   const results = [];
@@ -89,6 +115,21 @@ function summaryOf(data) {
   return summary;
 }
 
+function batchStatus(row) {
+  if (row.taskDeleted) return "任务已删除";
+  if (row.status === "completed") return "已完成";
+  if (row.status === "failed") return "存在异常";
+  if (row.status === "running") return "进行中";
+  return row.status;
+}
+
+function batchTone(row) {
+  if (row.taskDeleted) return "warn";
+  if (row.status === "completed") return "ok";
+  if (row.status === "failed") return "danger";
+  return "muted";
+}
+
 function batchLabel(data) {
   const names = [...new Set(rowsOf(data).map((row) => row.batchName).filter(Boolean))];
   if (names.length === 1) return names[0];
@@ -150,7 +191,7 @@ const classesOf = (data) => [...new Set((data.results || []).map((row) => row.ex
                 <td class="num">{{ row.exception }}</td>
                 <td class="num">{{ money(row.ead) }}</td>
                 <td class="num">{{ money(row.rwa) }}</td>
-                <td><span class="tag" :class="row.status === 'completed' ? 'ok' : row.status === 'failed' ? 'danger' : 'muted'">{{ row.status === "completed" ? "已完成" : row.status === "failed" ? "存在异常" : row.status === "running" ? "进行中" : row.status }}</span></td>
+                <td><span class="tag" :class="batchTone(row)">{{ batchStatus(row) }}</span></td>
               </tr>
             </tbody>
           </table>

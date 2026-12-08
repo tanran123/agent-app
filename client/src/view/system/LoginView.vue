@@ -10,7 +10,7 @@ const username = ref("");
 const password = ref("");
 const remember = ref(true);
 const showPassword = ref(false);
-const error = ref("");
+const error = ref(typeof route.query.reason === "string" ? route.query.reason : "");
 const busy = ref(false);
 
 const demo = [

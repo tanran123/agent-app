@@ -20,6 +20,7 @@ const areas = reactive({});
 const saving = ref(false);
 const pageError = ref("");
 const pageMessage = ref("");
+const saveIssues = ref([]);
 const toast = ref("");
 
 const trial = ref(false);
@@ -356,11 +357,14 @@ async function save() {
   saving.value = true;
   pageError.value = "";
   pageMessage.value = "";
+  saveIssues.value = [];
   try {
     data.value = hydrate(await saveEadConfig(payload(), { version: scopeVersion.value, jurisdiction: session.jurisdiction }));
     pageMessage.value = "配置已保存到 ead_product_config / ead_product_rule";
   } catch (err) {
     pageError.value = err.message;
+    const detail = err && err.data && (err.data.data || err.data);
+    saveIssues.value = detail && Array.isArray(detail.issues) ? detail.issues : [];
   } finally {
     saving.value = false;
   }
@@ -408,6 +412,17 @@ async function rerun() {
   <AsyncView ref="view" :load="load">
     <template #default>
       <div v-if="pageError" class="notice danger"><span class="ni">!</span><div>{{ pageError }}</div></div>
+      <div v-if="saveIssues.length" class="notice danger">
+        <span class="ni">!</span>
+        <div>
+          <b>保存被拦截，以下字段需要修复：</b>
+          <ul style="margin: 6px 0 0 18px; padding: 0">
+            <li v-for="(issue, index) in saveIssues" :key="index">
+              {{ issue.productLabel || issue.product }} / {{ issue.ruleId }} / {{ issue.field }}：{{ issue.reason }}。{{ issue.suggestion }}
+            </li>
+          </ul>
+        </div>
+      </div>
       <div v-if="pageMessage" class="notice ok"><span class="ni">✓</span><div>{{ pageMessage }}</div></div>
 
       <div v-if="data" class="ead-layout">

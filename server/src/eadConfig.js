@@ -2,7 +2,7 @@ import { createRequire } from "module";
 import path from "path";
 import { fileURLToPath } from "url";
 import { pool, query } from "./db.js";
-import { configProducts } from "./productStandard.js";
+import { configProducts, versionRuleDocuments } from "./productStandard.js";
 import { resolveVersionRef } from "./ruleVersion.js";
 import { assertRevision, assertVersionWritable, latestConfigRevision, recordRevision } from "./configAudit.js";
 
@@ -87,6 +87,53 @@ function checkConditions(product, conditions) {
     if (item.match == null || item.match === "") issues.push(at + "：没填比较值");
   });
   return issues;
+}
+
+function mappingTargetsByProduct(products, docs) {
+  const byName = new Map(((docs && docs.mappings) || []).map((item) => [item.name, item.doc || {}]));
+  const result = new Map();
+  (products || []).forEach((product) => {
+    const doc = byName.get(product.dataMappingRef) || {};
+    const targets = new Set();
+    ((doc && doc.mappings) || []).forEach((entry) => {
+      if (entry && entry.target_field) targets.add(String(entry.target_field));
+    });
+    result.set(product.code, targets);
+  });
+  return result;
+}
+
+function ruleFieldKey(field) {
+  return String((field && (field.stdField || field.code || field.name)) || "");
+}
+
+function defaultedField(field) {
+  return !!field && (field.inputMode === "default" || field.sharedDefaults === true || String(field.defaultValue || "") !== "");
+}
+
+function mappedField(product, field, targets) {
+  const key = ruleFieldKey(field);
+  if (!key) return false;
+  if (targets.has(key)) return true;
+  return defaultedField(field);
+}
+
+function conditionFieldNames(conditions) {
+  if (!conditions) return [];
+  const kind = conditions.all ? "all" : (conditions.any ? "any" : "");
+  if (!kind || !Array.isArray(conditions[kind])) return [];
+  return conditions[kind].map((item) => String((item && item.field) || "")).filter(Boolean);
+}
+
+function issueOf(product, ruleId, field, reason, suggestion) {
+  return {
+    product: product.code,
+    productLabel: product.label,
+    ruleId: String(ruleId || ""),
+    field: String(field || ""),
+    reason,
+    suggestion
+  };
 }
 
 /** 条件里的 field 统一存 std_field，取值时好对上。 */
@@ -175,7 +222,7 @@ function configRowOf(configs, code, versionId) {
 
 export async function readEadConfig({ version = "", jurisdiction = "" } = {}) {
   const versionId = version ? await resolveVersionRef(version, jurisdiction) : "";
-  const [products, configs, rules] = await Promise.all([
+  const [products, configs, rules, docs] = await Promise.all([
     configProducts(version),
     query(
       versionId
@@ -188,8 +235,10 @@ export async function readEadConfig({ version = "", jurisdiction = "" } = {}) {
         ? "SELECT * FROM ead_product_rule WHERE rule_version_id = ? OR rule_version_id = '' ORDER BY product_code, seq"
         : "SELECT * FROM ead_product_rule ORDER BY product_code, seq",
       versionId ? [versionId] : []
-    )
+    ),
+    versionRuleDocuments(version)
   ]);
+  const targetsByProduct = mappingTargetsByProduct(products, docs);
 
   const list = products.map((product) => {
     const row = configRowOf(configs, product.code, versionId);
@@ -215,10 +264,23 @@ export async function readEadConfig({ version = "", jurisdiction = "" } = {}) {
     if (!product.needed) return;
     if (!product.side) { issues.push(`${product.label}：还没选表内还是表外`); return; }
     if (!product.rules.length) { issues.push(`${product.label}：标了需要配置，但还没有规则`); return; }
+    const targets = targetsByProduct.get(product.code) || new Set();
     product.rules.forEach((rule) => {
       (rule.fields || []).forEach((field) => {
-        if (!product.fields.some((x) => (x.stdField || x.code) === (field.stdField || field.code))) {
-          issues.push(`${rule.id}：产品 ${product.code} 没有标准字段 ${field.stdField || field.code}`);
+        const key = field.stdField || field.code;
+        const known = product.fields.find((x) => (x.stdField || x.code) === key || x.code === field.code);
+        if (!known) {
+          issues.push(`${rule.id}：产品 ${product.code} 没有标准字段 ${key}`);
+          return;
+        }
+        if (!mappedField(product, known, targets)) {
+          issues.push(`${rule.id}：产品 ${product.code} 的字段 ${ruleFieldKey(known)} 没有 data_mapping 来源`);
+        }
+      });
+      conditionFieldNames(rule.conditions).forEach((name) => {
+        const known = product.fields.find((x) => x.name === name || x.code === name || x.stdField === name);
+        if (known && !mappedField(product, known, targets)) {
+          issues.push(`${rule.id}：产品 ${product.code} 的条件字段 ${ruleFieldKey(known)} 没有 data_mapping 来源`);
         }
       });
     });
@@ -275,6 +337,8 @@ export async function saveEadConfig(config, { version = "", jurisdiction = "", a
   const products = await configProducts(configVersion);
   if (!products.length) throw fail("当前监管版本没有产品注册，不能保存 EAD 配置");
   const known = new Map(products.map((item) => [item.code, item]));
+  const docs = await versionRuleDocuments(configVersion);
+  const targetsByProduct = mappingTargetsByProduct(products, docs);
 
   const entries = [];
   const issues = [];
@@ -294,6 +358,7 @@ export async function saveEadConfig(config, { version = "", jurisdiction = "", a
     if (needed && !side && rules.length) throw fail(product.label + "：还没选表内还是表外，却有规则");
 
     const ruleRows = [];
+    const targets = targetsByProduct.get(code) || new Set();
     rules.forEach((rule, order) => {
       const where = product.label + " 的第 " + (order + 1) + " 条规则";
       if (!rule || typeof rule !== "object") throw fail(where + "不是对象");
@@ -301,22 +366,53 @@ export async function saveEadConfig(config, { version = "", jurisdiction = "", a
       if (!id) throw fail(where + "缺少 id");
       const formula = String(rule.formula || "").trim();
       const result = check(product, side || "on", formula);
-      if (!result.ok) throw fail(where + "的公式没通过校验：" + result.errors.join(" "));
-      if (side === "off" && (rule.ccf == null || rule.ccf === "" || Number.isNaN(Number(rule.ccf)))) {
-        throw fail(where + "是表外规则，必须填 CCF 取值");
+      if (!result.ok) {
+        const names = (result.fields || []).filter((name) => name && name !== "CCF").join("、") || formula;
+        issues.push(issueOf(product, id, names, "公式字段不在产品的标准字段里", "在产品标准字段中增加该字段，或改用已存在的标准字段：" + result.errors.join(" ")));
+        return;
       }
-      if (side !== "off" && rule.ccf != null && rule.ccf !== "") throw fail(where + "是表内规则，不能填 CCF");
+      if (side === "off" && (rule.ccf == null || rule.ccf === "" || Number.isNaN(Number(rule.ccf)))) {
+        issues.push(issueOf(product, id, "CCF", "表外规则缺少 CCF 取值", "填写 CCF 取值，或把产品改为表内规则"));
+        return;
+      }
+      if (side !== "off" && rule.ccf != null && rule.ccf !== "") {
+        issues.push(issueOf(product, id, "CCF", "表内规则不能填 CCF", "删除 CCF，或把产品改为表外规则"));
+        return;
+      }
 
       const conditionIssues = checkConditions(product, rule.conditions);
-      if (conditionIssues.length) throw fail(where + "的适用条件有问题：" + conditionIssues.join("；"));
+      if (conditionIssues.length) {
+        const names = conditionFieldNames(rule.conditions).join("、") || "适用条件";
+        issues.push(issueOf(product, id, names, "适用条件字段不在产品的标准字段里", conditionIssues.join("；")));
+        return;
+      }
 
       const fields = result.fields.filter((name) => name !== "CCF").map((name) => {
         const field = product.fields.find((x) => x.name === name || x.code === name || x.stdField === name);
         return { name: field ? field.name : name, code: field ? field.code : null, stdField: field ? (field.stdField || field.code) : null };
       });
       fields.forEach((field) => {
-        if (!field.stdField || !product.fields.some((x) => (x.stdField || x.code) === field.stdField)) {
-          issues.push(`${id}：产品 ${code} 没有标准字段 ${field.stdField || field.name}`);
+        const key = field.stdField || field.code || field.name;
+        const known = product.fields.find((x) => (x.stdField || x.code) === key || x.name === field.name || x.code === field.code);
+        if (!known) {
+          issues.push(issueOf(product, id, key, "产品没有这个标准字段", "在产品标准字段中增加 " + key + "，或改用已存在的标准字段"));
+          return;
+        }
+        if (!mappedField(product, known, targets)) {
+          issues.push(issueOf(
+            product, id, ruleFieldKey(known), "字段没有 data_mapping 来源",
+            "在 " + (product.dataMappingRef || "产品数据映射") + " 中增加源字段 → " + ruleFieldKey(known) + " 的映射，或改用已映射字段"
+          ));
+        }
+      });
+      conditionFieldNames(rule.conditions).forEach((name) => {
+        const known = product.fields.find((x) => x.name === name || x.code === name || x.stdField === name);
+        if (!known) return;
+        if (!mappedField(product, known, targets)) {
+          issues.push(issueOf(
+            product, id, ruleFieldKey(known), "适用条件字段没有 data_mapping 来源",
+            "在 " + (product.dataMappingRef || "产品数据映射") + " 中增加源字段 → " + ruleFieldKey(known) + " 的映射，或改用已映射字段"
+          ));
         }
       });
 
@@ -344,7 +440,13 @@ export async function saveEadConfig(config, { version = "", jurisdiction = "", a
     });
   });
 
-  if (issues.length) throw fail("配置与库里的标准字段对不上：" + issues.join("；"));
+  if (issues.length) {
+    const error = fail("EAD 配置引用字段校验失败：" + issues.map((item) => (
+      (item.productLabel || item.product) + " / " + item.ruleId + " / " + item.field + "：" + item.reason
+    )).join("；"));
+    error.data = { issues };
+    throw error;
+  }
 
   const connection = await pool.getConnection();
   try {

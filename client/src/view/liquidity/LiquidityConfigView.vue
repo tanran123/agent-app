@@ -46,6 +46,8 @@ function blankForm() {
   };
 }
 
+const readOnly = computed(() => Boolean(data.value && data.value.readOnly));
+const readOnlyReason = computed(() => (data.value && data.value.readOnlyReason) || "无权查看该机构的产品");
 const jurisdiction = computed(() => data.value.jurisdiction || String(route.query.jurisdiction || session.jurisdiction || "HK"));
 const version = computed(() => data.value.version || String(route.query.version || scopeVersion.value || ""));
 
@@ -67,7 +69,9 @@ async function load() {
     }
     const result = await fetchLiquidityProducts(targetJurisdiction, targetVersion);
     data.value = result;
-    if (!result.products.length) {
+    if (result.readOnly) {
+      availableVersions.value = [];
+    } else if (!result.products.length) {
       const all = await fetchLiquidityVersions("");
       availableVersions.value = all.filter((item) => item.productCount > 0);
     } else {
@@ -300,7 +304,8 @@ onBeforeUnmount(() => document.removeEventListener("click", closeMenu));
   <div class="lq-list-head">
     <div>
       <h3>产品列表</h3>
-      <span class="sub">
+      <span v-if="readOnly" class="sub">只读访问</span>
+      <span v-else class="sub">
         共 {{ filtered.length }} 个产品<template v-if="filtered.length !== data.products.length">，全部 {{ data.products.length }} 个</template>，当前显示 {{ pageItems.length }} 个
       </span>
     </div>
@@ -309,7 +314,7 @@ onBeforeUnmount(() => document.removeEventListener("click", closeMenu));
       <span>当前版本</span>
       <b class="pg-code-sm">{{ version }}</b>
     </div>
-    <button type="button" class="btn primary" @click="openCreate">＋ 新建产品</button>
+    <button type="button" class="btn primary" :disabled="readOnly" :title="readOnly ? readOnlyReason : ''" @click="openCreate">＋ 新建产品</button>
   </div>
 
   <div class="lq-toolbar">
@@ -339,6 +344,12 @@ onBeforeUnmount(() => document.removeEventListener("click", closeMenu));
   </div>
 
   <div v-if="loading" class="empty">正在读取流动性产品…</div>
+  <div v-else-if="readOnly" class="panel">
+    <div class="panel-body">
+      <p class="notice warn"><b>只读：</b>{{ readOnlyReason }}</p>
+      <p class="dim">当前账号无权查看该机构/地区的产品配置，页面保留原有结构，但不展示产品数据，也不能新建或修改。</p>
+    </div>
+  </div>
   <div v-else-if="!data.products.length" class="empty">
     <div class="ei">▤</div>
     <div>当前版本暂无流动性产品</div>

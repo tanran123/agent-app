@@ -14,6 +14,7 @@ import {
   autoMapDataset, identifyDatasets, lcrInput, liquidityMeta, liquidityParams, liquidityRules,
   listLiquidityDictionaries, listLiquidityProducts, qualityDataset
 } from "./liquidity.js";
+import { CALCULATION_EXPORT_LABEL } from "./liquidityCalculation.js";
 
 const FLASK = "http://127.0.0.1:8766";
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -2486,6 +2487,8 @@ export async function exportTaskRunWorkbook(id, runId) {
     ["生成人", snapshotRows.length ? snapshotRows[0].created_by : ""],
     ["引擎版本", snapshot ? snapshot.engineVersion : ""],
     ["产品数量", snapshotProducts.length],
+    ["规则数量", snapshot && Array.isArray(snapshot.rules) ? snapshot.rules.length : 0],
+    ["规则参与计算", CALCULATION_EXPORT_LABEL],
     ["参数表数量", snapshot && Array.isArray(snapshot.tables) ? snapshot.tables.length : 0],
     ["监管参数数量", snapshot && Array.isArray(snapshot.params) ? snapshot.params.length : 0],
     ["码值字典数量", snapshot && Array.isArray(snapshot.dictionaries) ? snapshot.dictionaries.length : 0]

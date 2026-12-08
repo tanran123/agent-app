@@ -314,7 +314,7 @@ body:has(.login-page) { background: #000; }
 
 /* ---------- 2026-12-06 截图对齐：黑色侧栏、白色内容区、顶部欢迎栏 ---------- */
 .app-frame, .app-main, .app-frame .main-col { background: #fff; }
-.app-frame .main-col:not(.exp-full) { padding: 24px 32px 56px; }
+.app-frame .main-col:not(.exp-full) { padding: 24px 32px 112px; }
 
 /* 黑色侧栏 */
 .side-nav {
@@ -400,7 +400,7 @@ body:has(.login-page) { background: #000; }
 
 @media (max-width: 760px) {
   .top-bar { padding: 0 16px; height: 50px; flex-basis: 50px; }
-  .app-frame .main-col:not(.exp-full) { padding: 18px 16px 48px; }
+  .app-frame .main-col:not(.exp-full) { padding: 18px 16px 100px; }
   .dl-page-head h1 { font-size: 22px; }
   .dl-page-head p { font-size: 13px; }
   .dl-seg + .dl-summary { padding-left: 0; border-left: 0; }

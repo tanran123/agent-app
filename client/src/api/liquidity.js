@@ -75,6 +75,19 @@ export const deleteLiquidityFieldGroup = (code, groupCode, jurisdiction, version
     params: params(jurisdiction, version)
   })
 
+export const fetchLiquidityDataStandards = (jurisdiction, version) =>
+  request.get('/liquidity/data-standards', { params: params(jurisdiction, version) })
+
+export const saveLiquidityDataStandard = (body) =>
+  body.originalCode
+    ? request.put('/liquidity/data-standards/' + encodeURIComponent(body.originalCode), body)
+    : request.post('/liquidity/data-standards', body)
+
+export const deleteLiquidityDataStandard = (standardCode, jurisdiction, version) =>
+  request.delete('/liquidity/data-standards/' + encodeURIComponent(standardCode), {
+    params: params(jurisdiction, version)
+  })
+
 export const saveLiquidityDictionary = (body) =>
   body.originalCode
     ? request.put('/liquidity/dictionaries/' + encodeURIComponent(body.originalCode), body)
@@ -100,3 +113,33 @@ export const deleteLiquidityRuleScope = (code, id, jurisdiction, version) =>
   request.delete('/liquidity/products/' + encodeURIComponent(code) + '/rule-scopes/' + encodeURIComponent(id), {
     params: params(jurisdiction, version)
   })
+
+export const fetchLiquidityRule = (ruleId, jurisdiction, version) =>
+  request.get('/liquidity/rules/' + encodeURIComponent(ruleId), { params: params(jurisdiction, version) })
+
+export const fetchLiquidityRuleOptions = (jurisdiction, version) =>
+  request.get('/liquidity/rules/options', { params: params(jurisdiction, version) })
+
+export const validateLiquidityRule = (ruleId, body, jurisdiction, version) =>
+  request.post('/liquidity/rules/' + encodeURIComponent(ruleId) + '/validate', body, {
+    params: params(jurisdiction, version)
+  })
+
+export const saveLiquidityRule = (ruleId, body) =>
+  request.put('/liquidity/rules/' + encodeURIComponent(ruleId), body)
+
+export const trialLiquidityRule = (ruleId, body) =>
+  request.post('/liquidity/rules/' + encodeURIComponent(ruleId) + '/trial-run', body)
+
+export const fetchLiquidityRuleRevisions = (ruleId, jurisdiction, version) =>
+  request.get('/liquidity/rules/' + encodeURIComponent(ruleId) + '/revisions', {
+    params: params(jurisdiction, version)
+  })
+
+export const fetchLiquidityRuleDiff = (ruleId, from, to, jurisdiction, version) =>
+  request.get('/liquidity/rules/' + encodeURIComponent(ruleId) + '/diff', {
+    params: { ...params(jurisdiction, version), from, to }
+  })
+
+export const rollbackLiquidityRule = (ruleId, body) =>
+  request.post('/liquidity/rules/' + encodeURIComponent(ruleId) + '/rollback', body)

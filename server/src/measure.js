@@ -971,6 +971,12 @@ async function detectWithModel(groups, products) {
 }
 
 export async function detectMeasureProducts(body) {
+  if (body != null && (typeof body !== "object" || Array.isArray(body))) {
+    throw measureBodyError("请求体必须是 JSON 对象");
+  }
+  if (body && body.samples != null && !Array.isArray(body.samples)) {
+    throw measureBodyError("samples 必须是数组");
+  }
   const version = body && body.version ? String(body.version) : "";
   const snapshotId = body && body.snapshotId ? String(body.snapshotId) : "";
   const config = snapshotId ? await loadRwaConfig({ snapshotId, mode: "formal" }) : null;
@@ -1065,7 +1071,25 @@ function localHeader(field, headers) {
   return null;
 }
 
+function measureBodyError(message) {
+  const error = new Error(message);
+  error.status = 400;
+  return error;
+}
+
 export async function mapMeasureFields(body) {
+  if (body != null && (typeof body !== "object" || Array.isArray(body))) {
+    throw measureBodyError("请求体必须是 JSON 对象");
+  }
+  if (body && body.headers != null && !Array.isArray(body.headers)) {
+    throw measureBodyError("headers 必须是数组");
+  }
+  if (body && body.products != null && !Array.isArray(body.products)) {
+    throw measureBodyError("products 必须是数组");
+  }
+  if (body && body.samples != null && !Array.isArray(body.samples)) {
+    throw measureBodyError("samples 必须是数组");
+  }
   const headers = Array.isArray(body && body.headers) ? body.headers.map((item) => String(item)) : [];
   const codes = [...new Set(((body && body.products) || []).filter(Boolean).map((item) => String(item)))];
   const drawn = sampleForModel(headers, rowsForSampling(body));
@@ -1929,7 +1953,8 @@ export async function readUploadedWorkbook(body) {
       schema: template.schema,
       templateMeta: template.pack.templateMeta,
       validation: template.validation,
-      importBatchId: template.importBatchId
+      importBatchId: template.importBatchId,
+      owner: String((body && body.owner) || "")
     });
     return {
       uploadId: id,
@@ -1992,7 +2017,7 @@ export async function readUploadedWorkbook(body) {
   } catch (err) {
     workbookError = err.message || "结果没有写进工作簿";
   }
-  rememberUpload(id, { buffer, filename, pack, annotated, workbookError, at: Date.now() });
+  rememberUpload(id, { buffer, filename, pack, annotated, workbookError, at: Date.now(), owner: String((body && body.owner) || "") });
   return {
     uploadId: id,
     filename,
@@ -2014,8 +2039,8 @@ export async function readUploadedWorkbook(body) {
 const RESULT_TITLES = [
   "产品类型",
   "暴露分类",
-  "暴露大类",
   "暴露子类",
+  "规则集",
   "命中规则",
   "风险权重",
   "表内 EAD",
@@ -2046,9 +2071,9 @@ function resultCells(row, products) {
   const basis = [ref.doc, ref.clause].filter(Boolean).join(" ");
   return [
     (products && products[row.product]) || row.product || "未识别",
-    row.rulesetLabel || "—",
     row.exposureClass || "未分类",
     row.exposureSubClass || "—",
+    row.rulesetLabel || "—",
     row.matchedRule || "—",
     weightText(row.riskWeight) || "—",
     row.onEad == null ? null : Number(row.onEad),
@@ -2114,6 +2139,11 @@ function annotateWorkbook(buffer, pack) {
     }
     return Buffer.from(parsed.content, "base64");
   });
+}
+
+export function uploadOwner(uploadId) {
+  const stored = uploads.get(String(uploadId || ""));
+  return stored ? String(stored.owner || "") : "";
 }
 
 export function annotatedUpload(uploadId) {
@@ -2211,6 +2241,108 @@ function mappingSnapshot(pack) {
     if (rows.length) out[code] = rows;
   });
   return out;
+}
+
+function mappingAuditEntries(pack) {
+  const mappings = (pack && pack.intake && pack.intake.mappings) || {};
+  const loans = (pack && pack.intake && pack.intake.loans) || [];
+  const rowCounts = new Map();
+  loans.forEach((loan) => {
+    const code = String((loan && loan.product) || "");
+    rowCounts.set(code, (rowCounts.get(code) || 0) + 1);
+  });
+  const requiredMissing = [];
+  const optionalMissing = [];
+  const constantsByProduct = new Map();
+  Object.entries(mappings).forEach(([product, rows]) => {
+    (rows || []).forEach((item) => {
+      if (!item || item.constant || item.column) return;
+      const ruleFields = Array.isArray(item.ruleFields)
+        ? item.ruleFields
+        : (item.ruleField ? [item.ruleField] : []);
+      if (!ruleFields.length) return;
+      const entry = {
+        product,
+        field: String(item.stdField || item.stdCode || ""),
+        code: String(item.stdCode || ""),
+        ruleField: String(ruleFields[0] || ""),
+        affectedRows: rowCounts.get(product) || 0
+      };
+      (item.required ? requiredMissing : optionalMissing).push(entry);
+    });
+  });
+  loans.forEach((loan) => {
+    const product = String((loan && loan.product) || "");
+    Object.entries((loan && loan.constantFacts) || {}).forEach(([field, value]) => {
+      if (!constantsByProduct.has(product)) constantsByProduct.set(product, []);
+      const list = constantsByProduct.get(product);
+      if (!list.some((item) => item.field === field)) list.push({ product, field, value });
+    });
+  });
+  return { requiredMissing, optionalMissing, constantsByProduct };
+}
+
+function publicMappingAudit(audit) {
+  return {
+    requiredMissing: audit.requiredMissing,
+    optionalMissing: audit.optionalMissing,
+    constants: [...audit.constantsByProduct.entries()].flatMap(([product, list]) => (
+      list.map((item) => ({ product, field: item.field, value: item.value }))
+    ))
+  };
+}
+
+function assertClassificationInputs(pack) {
+  const audit = mappingAuditEntries(pack);
+  if (!audit.requiredMissing.length) return audit;
+  const grouped = new Map();
+  audit.requiredMissing.forEach((item) => {
+    if (!grouped.has(item.product)) grouped.set(item.product, []);
+    grouped.get(item.product).push(item.field);
+  });
+  const summary = [...grouped.entries()]
+    .map(([product, fields]) => product + "：" + [...new Set(fields)].join("、"))
+    .join("；");
+  const error = new Error("分类前发现必填字段没有映射：" + summary + "。请补齐列或确认产品映射后再分类；系统不会把这些行默认归为公司。");
+  error.status = 409;
+  error.code = "CLASSIFICATION_REQUIRED_MISSING";
+  error.data = { mappingAudit: publicMappingAudit(audit) };
+  throw error;
+}
+
+function attachMappingAudit(pack, audit) {
+  if (!pack) return pack;
+  const shown = publicMappingAudit(audit);
+  pack.mappingAudit = shown;
+  const optionalByProduct = new Map();
+  audit.optionalMissing.forEach((item) => {
+    if (!optionalByProduct.has(item.product)) optionalByProduct.set(item.product, []);
+    optionalByProduct.get(item.product).push(item);
+  });
+  (pack.results || []).forEach((row) => {
+    const optional = optionalByProduct.get(row.product) || [];
+    const constants = audit.constantsByProduct.get(row.product) || [];
+    if (!optional.length && !constants.length) return;
+    row.mappingAudit = {
+      optionalMissing: optional,
+      constants: constants.map((item) => ({ field: item.field, value: item.value }))
+    };
+    const notes = [];
+    if (optional.length) {
+      const names = optional.slice(0, 8).map((item) => item.field).join("、");
+      notes.push("未映射的选填字段：" + names + (optional.length > 8 ? " 等 " + optional.length + " 项" : "") + "；引用这些字段的规则条件按不命中处理。");
+    }
+    if (constants.length) {
+      const names = constants.slice(0, 8).map((item) => item.field + "=" + String(item.value)).join("、");
+      notes.push("按数据标准常量赋值：" + names + (constants.length > 8 ? " 等 " + constants.length + " 项" : "") + "。");
+    }
+    const info = notes.map((text) => ({ level: "info", text }));
+    row.exceptions = (row.exceptions || []).concat(info);
+    if (Array.isArray(row.classificationExceptions)) {
+      row.classificationExceptions = row.classificationExceptions.concat(info);
+    }
+  });
+  return pack;
 }
 
 function applyLoanClassification(pack, rows, uploadId) {
@@ -2406,7 +2538,9 @@ export async function classifyUpload(uploadId, version = "", snapshotId = "") {
   const config = snapshotId ? await loadRwaConfig({ snapshotId, mode: "formal" }) : null;
   const versionDocs = config ? config.docs : (version ? await versionRuleDocuments(version) : null);
   if (versionDocs && versionDocs.registry && versionDocs.classification) {
+    const audit = assertClassificationInputs(stored.pack);
     const pack = await classifyV35Pack(stored.pack, version, stored.pack.jurisdiction || "", config);
+    attachMappingAudit(pack, audit);
     stored.pack = pack;
     try {
       stored.annotated = await annotateWorkbook(stored.buffer, stored.pack);
@@ -2490,6 +2624,7 @@ export async function classifyUpload(uploadId, version = "", snapshotId = "") {
     };
   }
 
+  const audit = assertClassificationInputs(stored.pack);
   const done = await runClassifyLoans({
     uploadId,
     version,
@@ -2499,6 +2634,7 @@ export async function classifyUpload(uploadId, version = "", snapshotId = "") {
     general
   });
   const matched = applyLoanClassification(stored.pack, done.rows || [], uploadId);
+  attachMappingAudit(stored.pack, audit);
   if (!matched) {
     const error = new Error("逐笔分类没有对上上传的债项");
     error.status = 400;
@@ -2679,6 +2815,56 @@ export async function readMeasureImportBatch(id) {
   };
 }
 
+function savedBatchView(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    institution: row.institution,
+    jurisdiction: row.jurisdiction,
+    version: row.version,
+    baseDate: row.base_date,
+    imported: row.imported,
+    success: row.success_count,
+    exception: row.exception_count,
+    ead: Number(row.ead),
+    rwa: Number(row.rwa),
+    status: row.status,
+    operator: row.operator || "",
+    ruleVersionId: row.rule_version_id || "",
+    snapshotId: row.snapshot_id || "",
+    createdAt: row.created_at || "",
+    importBatchId: row.import_batch_id || "",
+    idempotent: true
+  };
+}
+
+function savedBatchViewFor(row, body) {
+  const requestedInstitution = String((body && body.institution) || "").trim();
+  if (requestedInstitution && row.institution !== requestedInstitution) {
+    const error = new Error("这个幂等键已经被其他机构的批次使用，请换一个请求编号");
+    error.status = 409;
+    error.code = "IDEMPOTENCY_SCOPE_CONFLICT";
+    throw error;
+  }
+  return savedBatchView(row);
+}
+
+async function duplicateBatchRow({ requestId, importBatchId, name }) {
+  if (requestId) {
+    const rows = await query("SELECT * FROM measure_batch WHERE request_id = ? LIMIT 1", [requestId]);
+    if (rows[0]) return rows[0];
+  }
+  if (importBatchId) {
+    const rows = await query("SELECT * FROM measure_batch WHERE import_batch_id = ? LIMIT 1", [importBatchId]);
+    if (rows[0]) return rows[0];
+  }
+  if (name) {
+    const rows = await query("SELECT * FROM measure_batch WHERE name = ? LIMIT 1", [name]);
+    if (rows[0]) return rows[0];
+  }
+  return null;
+}
+
 export async function saveMeasureRun(body) {
   const name = String((body && body.name) || "").trim();
   if (!name) {
@@ -2686,40 +2872,28 @@ export async function saveMeasureRun(body) {
     error.status = 400;
     throw error;
   }
-  const importBatchId = String((body && body.importBatchId) || "");
-  const requestId = String((body && body.requestId) || "");
-  if (importBatchId || requestId) {
+  const importBatchId = String((body && body.importBatchId) || "").trim().slice(0, 40);
+  const requestId = String((body && body.requestId) || "").trim().slice(0, 80);
+  const uploaded = body && body.uploadId && uploads.get(body.uploadId);
+  const effectiveImportBatchId = importBatchId || (uploaded && uploaded.importBatchId) || "";
+  if (effectiveImportBatchId || requestId) {
     const existing = await query(
-      "SELECT * FROM measure_batch WHERE (import_batch_id = ? AND import_batch_id <> '') OR (request_id = ? AND request_id <> '') LIMIT 1",
-      [importBatchId, requestId]
+      `SELECT * FROM measure_batch
+        WHERE (request_id = ? AND request_id <> '')
+           OR (import_batch_id = ? AND import_batch_id <> '')
+        ORDER BY (request_id = ? AND request_id <> '') DESC, created_at ASC
+        LIMIT 1`,
+      [requestId, effectiveImportBatchId, requestId]
     );
-    if (existing[0]) {
-      return {
-        id: existing[0].id,
-        name: existing[0].name,
-        institution: existing[0].institution,
-        jurisdiction: existing[0].jurisdiction,
-        version: existing[0].version,
-        baseDate: existing[0].base_date,
-        imported: existing[0].imported,
-        success: existing[0].success_count,
-        exception: existing[0].exception_count,
-        ead: Number(existing[0].ead),
-        rwa: Number(existing[0].rwa),
-        status: existing[0].status,
-        snapshotId: existing[0].snapshot_id || "",
-        importBatchId: existing[0].import_batch_id || "",
-        idempotent: true
-      };
-    }
+    if (existing[0]) return savedBatchViewFor(existing[0], body);
   }
   const taken = await query("SELECT id FROM measure_batch WHERE name = ? LIMIT 1", [name]);
   if (taken.length) {
     const error = new Error("已经有这个批次名称。每次执行要用不同的批次名称");
-    error.status = 400;
+    error.status = 409;
+    error.code = "BATCH_NAME_EXISTS";
     throw error;
   }
-  const uploaded = body && body.uploadId && uploads.get(body.uploadId);
   const chosen = body && body.choiceId && chosenDemo && chosenDemo.id === body.choiceId ? chosenDemo.pack : null;
   const data = uploaded ? uploaded.pack : (chosen || await measureDemo());
   if (uploaded && uploaded.validation && Number(uploaded.validation.summary && uploaded.validation.summary.error) > 0) {
@@ -2729,7 +2903,6 @@ export async function saveMeasureRun(body) {
     error.data = { validation: uploaded.validation };
     throw error;
   }
-  const effectiveImportBatchId = importBatchId || (uploaded && uploaded.importBatchId) || "";
   const templateMeta = (uploaded && uploaded.templateMeta) || {};
   const effectiveTemplateId = String((body && body.templateId) || templateMeta.templateId || "");
   const effectiveTemplateFingerprint = String((body && body.templateFingerprint) || templateMeta.templateFingerprint || "");
@@ -2779,6 +2952,7 @@ export async function saveMeasureRun(body) {
     ead: data.summary.ead,
     rwa: data.summary.rwa,
     createdAt,
+    operator: String((body && body.actor) || "").trim().slice(0, 64),
     status: "completed"
   };
   const ruleVersionId = await resolveVersionRef(header.version, header.jurisdiction);
@@ -2826,13 +3000,13 @@ export async function saveMeasureRun(body) {
       `INSERT INTO measure_batch
         (id, name, institution, jurisdiction, version, base_date, imported, success_count, exception_count,
          on_ead, off_ead, ead, rwa, created_at, status, rules_json, rule_version_id, snapshot_id, engine_version,
-         import_batch_id, template_id, template_fingerprint, request_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         import_batch_id, template_id, template_fingerprint, request_id, operator)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         header.id, header.name, header.institution, header.jurisdiction, header.version, header.baseDate,
         header.imported, header.success, header.exception, header.onEad, header.offEad, header.ead, header.rwa,
         header.createdAt, header.status, JSON.stringify(rules), ruleVersionId, snapshotId, "rwa-v3.5",
-        effectiveImportBatchId, effectiveTemplateId, effectiveTemplateFingerprint, requestId
+        effectiveImportBatchId, effectiveTemplateId, effectiveTemplateFingerprint, requestId, header.operator
       ]
     );
     for (const row of data.results) {
@@ -2854,6 +3028,10 @@ export async function saveMeasureRun(body) {
         ]
       );
     }
+    await conn.query(
+      "INSERT INTO operation_log (at, actor, action, target, note) VALUES (?, ?, ?, ?, ?)",
+      [header.createdAt, header.operator || "系统", "保存计量批次", header.id, `批次 ${header.name}，机构 ${header.institution}，EAD ${header.ead}，RWA ${header.rwa}`]
+    );
     await conn.commit();
     if (effectiveImportBatchId) {
       try {
@@ -2867,6 +3045,21 @@ export async function saveMeasureRun(body) {
     }
   } catch (err) {
     await conn.rollback();
+    if (err && err.code === "ER_DUP_ENTRY") {
+      const duplicate = await duplicateBatchRow({ requestId, importBatchId: effectiveImportBatchId, name });
+      if (duplicate && requestId && duplicate.request_id === requestId) return savedBatchViewFor(duplicate, body);
+      if (duplicate && effectiveImportBatchId && duplicate.import_batch_id === effectiveImportBatchId) return savedBatchViewFor(duplicate, body);
+      if (duplicate && duplicate.name === name) {
+        const error = new Error("已经有这个批次名称。每次执行要用不同的批次名称");
+        error.status = 409;
+        error.code = "BATCH_NAME_EXISTS";
+        throw error;
+      }
+      const error = new Error("批次保存发生并发冲突，请刷新后重试");
+      error.status = 409;
+      error.code = "BATCH_CONFLICT";
+      throw error;
+    }
     throw err;
   } finally {
     conn.release();
@@ -2876,6 +3069,8 @@ export async function saveMeasureRun(body) {
     summary: data.summary,
     ruleset: data.ruleset,
     rulesetTitle: data.rulesetTitle,
+    operator: header.operator,
+    ruleVersionId,
     snapshotId,
     importBatchId: effectiveImportBatchId,
     templateId: effectiveTemplateId,
@@ -2954,11 +3149,23 @@ export async function readMeasureRun(id) {
     baseDate: String(batch.base_date).slice(0, 10),
     createdAt: batch.created_at,
     status: batch.status,
+    operator: batch.operator || "",
+    ruleVersionId: batch.rule_version_id || "",
+    snapshotId: batch.snapshot_id || "",
+    taskDeleted: Boolean(batch.task_deleted),
+    deletedTaskId: batch.deleted_task_id || "",
+    deletedAt: batch.deleted_at || "",
     ruleset: rules.ruleset || "",
     rulesetTitle: rules.rulesetTitle || "",
     products: rules.products || {},
     summary,
-    results: lines.map(presentLine)
+    results: lines.map((line) => ({
+      ...presentLine(line),
+      operator: batch.operator || "",
+      ruleVersionId: batch.rule_version_id || "",
+      snapshotId: batch.snapshot_id || "",
+      createdAt: batch.created_at || ""
+    }))
   };
 }
 

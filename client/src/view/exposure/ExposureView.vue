@@ -3,7 +3,7 @@ import { ref } from "vue";
 import { createProductRule, deleteProductRule, deleteProductRules, fetchProductRules, saveProductRule } from "@/api/exposure";
 import { useContext } from "@/composables/useContext";
 import { runBatch, useBatchNote, usePick } from "@/composables/usePick";
-import { fetchProducts } from "@/api/product";
+import { fetchProductStandardProducts } from "@/api/product";
 import AsyncView from "@/components/AsyncView.vue";
 import RuleForm from "@/components/RuleForm.vue";
 import { fillForm, finishSave, useAgentForm } from "@/composables/useAgentForm";
@@ -21,7 +21,7 @@ const labels = { draft: "草稿", published: "已发布", superseded: "已被取
 
 const listed = ref([]);
 function load() {
-  return fetchProducts().then((rows) => {
+  return fetchProductStandardProducts(scopeVersion.value).then((rows) => {
     const scoped = rows.filter((item) => item.ruleVersion === scopeVersion.value);
     listed.value = scoped;
     return scoped;

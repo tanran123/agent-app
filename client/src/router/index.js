@@ -109,6 +109,9 @@ router.beforeEach((to) => {
     return true
   }
   if (!user) return { path: '/login', query: { redirect: to.fullPath } }
+  const orgs = Array.isArray(user.orgs) ? user.orgs : []
+  const orgBound = ['/tasks', '/results', '/batches', '/wizard', '/hqla'].some((prefix) => to.path === prefix || to.path.startsWith(prefix + '/'))
+  if (orgBound && !orgs.length) return { path: '/' }
   if (to.path === '/wizard' && (!to.query.task || !to.query.sub)) return { path: '/tasks' }
   if (to.path === '/results' && !to.query.batch) return { path: '/tasks' }
   const menu = to.meta.menu || menuIdFor(to.path)

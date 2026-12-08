@@ -53,6 +53,7 @@ export function mappingTargetIssues(mappingBody, docs = []) {
     const target = String(mapping.target_field);
     const field = fields.get(target);
     if (!field) {
+      if (mapping.target_group === "EAD_CALC" && /^[A-Z][A-Z0-9_]+$/.test(target)) return;
       issues.push({
         code: "MAPPING_TARGET_NOT_FOUND",
         index,

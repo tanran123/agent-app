@@ -1,5 +1,5 @@
 import axios from 'axios'
-import { currentUser } from '@/utils/auth'
+import { clearSession, currentUser, setAuthNotice } from '@/utils/auth'
 
 const request = axios.create({
   baseURL: import.meta.env.VITE_API_BASE_URL || '/api',
@@ -24,6 +24,16 @@ request.interceptors.response.use(
     const wrapped = new Error(message)
     wrapped.status = error && error.response && error.response.status
     wrapped.data = data || null
+    if (wrapped.status === 401) {
+      clearSession()
+      setAuthNotice(message || '登录已失效，请重新登录', 401)
+      const here = window.location.pathname + window.location.search
+      if (!here.startsWith('/login')) {
+        window.location.assign('/login?redirect=' + encodeURIComponent(here) + '&reason=' + encodeURIComponent(message || '登录已失效，请重新登录'))
+      }
+    } else if (wrapped.status === 403) {
+      setAuthNotice(message || '没有该操作权限', 403)
+    }
     return Promise.reject(wrapped)
   },
 )

@@ -149,6 +149,7 @@ function transformValue(transform, value, facts) {
 
 function buildFacts(loan, product, mappingDoc, suggestions, columns) {
   const facts = {};
+  const constants = {};
   const raw = loan.raw || {};
   const bySource = mappingBySource(mappingDoc);
   const overrides = columns || {};
@@ -166,12 +167,15 @@ function buildFacts(loan, product, mappingDoc, suggestions, columns) {
       if (next !== undefined && next !== null && next !== "") facts[entry.target_field] = next;
     });
   });
-  // 常量字段即使没有 Excel 列也要写入。
+  // 常量字段即使没有 Excel 列也要写入；同时单独记账，分类结果要把这些默认值标出来。
   Object.entries(bySource).forEach(([source, entries]) => {
     entries.forEach((entry) => {
       if (!entry.transform || entry.transform.type !== "constant") return;
       const value = entry.transform.parameters && entry.transform.parameters.value;
-      if (value != null && facts[entry.target_field] == null) facts[entry.target_field] = value;
+      if (value != null && facts[entry.target_field] == null) {
+        facts[entry.target_field] = value;
+        constants[entry.target_field] = value;
+      }
     });
   });
   // 产品级默认值可以不挂标准字段：source_field 为空，只按目标字段写常量。
@@ -179,9 +183,12 @@ function buildFacts(loan, product, mappingDoc, suggestions, columns) {
     if (!entry || entry.source_field) return;
     if (!entry.transform || entry.transform.type !== "constant") return;
     const value = entry.transform.parameters && entry.transform.parameters.value;
-    if (value != null && facts[entry.target_field] == null) facts[entry.target_field] = value;
+    if (value != null && facts[entry.target_field] == null) {
+      facts[entry.target_field] = value;
+      constants[entry.target_field] = value;
+    }
   });
-  return facts;
+  return { facts, constants };
 }
 
 export function suggestionsFor(product, mappingDoc, headers, schemaProduct = null) {
@@ -190,7 +197,10 @@ export function suggestionsFor(product, mappingDoc, headers, schemaProduct = nul
   return (product.fields || []).map((field) => {
     const mappings = bySource[field.code] || [];
     const ruleFields = mappings.map((item) => item.target_field).filter(Boolean);
-    const column = headerHit(headers, [field.code, field.name, field.stdField, field.sourceField]);
+    const column = headerHit(headers, [
+      field.code, field.name, field.stdField, field.sourceField, field.sourceHint,
+      ...(Array.isArray(field.aliases) ? field.aliases : [])
+    ]);
     const constant = mappings.some((item) => item.transform && item.transform.type === "constant");
     const schemaField = schemaFields.get(field.code) || schemaFields.get(field.name) || null;
     return {
@@ -245,8 +255,10 @@ export async function buildV35Pack({ loans, headers, sheets, headerRow, sourceFi
         : [];
     }
     if (!mappingCache[product]) mappingCache[product] = mappingDoc;
-    const facts = productDef ? buildFacts(loan, productDef, mappingDoc, suggestionCache[product], columnsByProduct[product]) : {};
-    return Object.assign({}, loan, { product, facts });
+    const built = productDef
+      ? buildFacts(loan, productDef, mappingDoc, suggestionCache[product], columnsByProduct[product])
+      : { facts: {}, constants: {} };
+    return Object.assign({}, loan, { product, facts: built.facts, constantFacts: built.constants });
   });
 
   const mappings = {};

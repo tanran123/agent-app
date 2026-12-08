@@ -962,7 +962,8 @@ function validateDataMapping(doc) {
     } else {
       nonEmptyString(mapping.source_field, path + ".source_field", errors);
     }
-    if (!TARGET_FIELD.test(String(mapping.target_field || ""))) errors.push(path + ".target_field：必须匹配 ^[a-z][a-z0-9_]*$");
+    const uppercaseEadTarget = mapping.target_group === "EAD_CALC" && /^[A-Z][A-Z0-9_]+$/.test(String(mapping.target_field || ""));
+    if (!TARGET_FIELD.test(String(mapping.target_field || "")) && !uppercaseEadTarget) errors.push(path + ".target_field：必须匹配 ^[a-z][a-z0-9_]*$（EAD_CALC 分组可用大写标准字段编码）");
     else if (seen.has(mapping.target_field)) errors.push(path + ".target_field：目标字段 " + mapping.target_field + " 重复");
     else seen.add(mapping.target_field);
     enumValue(mapping.source_type, SOURCE_TYPES, path + ".source_type", errors);

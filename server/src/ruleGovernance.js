@@ -4,12 +4,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { pool, query } from "./db.js";
 import { configProducts } from "./productStandard.js";
-import { ruleView as eadRuleView } from "./eadConfig.js";
+import { readEadConfig, ruleView as eadRuleView } from "./eadConfig.js";
 import { declaredRefs } from "./refData.js";
 import { resolveVersionRef } from "./ruleVersion.js";
 import { assertRevision, latestConfigRevision, recordRevision } from "./configAudit.js";
 import { clearExposureCache } from "./exposureCache.js";
 import { mappingTargetErrors } from "./mappingTargets.js";
+import { liquidityRulePublishIssues } from "./liquidityRulePublish.js";
+import { APPLIED_IN_CALCULATION, CALCULATION_NOTE } from "./liquidityCalculation.js";
 export { assertRevision, latestConfigRevision, recordRevision };
 
 const require = createRequire(import.meta.url);
@@ -27,7 +29,8 @@ const KIND_LABELS = {
 
 const LIQUIDITY_TABLES = [
   "liquidity_config_meta", "liquidity_product", "liquidity_product_field", "liquidity_product_group",
-  "liquidity_field_group", "liquidity_dictionary", "liquidity_dictionary_item", "liquidity_rule_scope",
+  "liquidity_field_group", "liquidity_dictionary", "liquidity_dictionary_item",
+  "liquidity_data_standard", "liquidity_rule_scope",
   "liquidity_rule", "liquidity_param_table", "liquidity_param", "liquidity_list"
 ];
 
@@ -428,10 +431,37 @@ function modulesOf(raw, framework) {
   };
 }
 
+async function applyEadValidation(state, row) {
+  const ead = await readEadConfig({ version: row.version, jurisdiction: row.jurisdiction });
+  if (ead.issues.length) {
+    const texts = ead.issues.map((text) => "EAD 配置不可执行：" + text);
+    state.errors.push(...texts);
+    const module = state.modules.find((item) => item.key === "ead");
+    if (module) {
+      module.status = "error";
+      module.errors.push(...texts);
+    }
+  }
+}
+
 export async function validateRuleVersion(id) {
   const row = await versionRow(id);
   const raw = await rawConfig(row);
   const state = modulesOf(raw, row.framework || "CAR");
+  await applyEadValidation(state, row);
+  // 发布门禁只约束新发布（draft）；已发布版本读取/既有快照不受影响。
+  if (row.status === "draft" && raw.liquidity) {
+    const liquidityIssues = liquidityRulePublishIssues(raw.liquidity);
+    if (liquidityIssues.length) {
+      const texts = liquidityIssues.map((item) => `${item.ruleId} ${item.code}：${item.message}`);
+      state.errors.push(...texts);
+      const module = state.modules.find((item) => item.key === "liquidity");
+      if (module) {
+        module.status = "error";
+        module.errors.push(...texts);
+      }
+    }
+  }
   return {
     version: row.version,
     ruleVersionId: row.id,
@@ -448,6 +478,7 @@ export async function ruleVersionOverview(id) {
   const row = await versionRow(id);
   const raw = await rawConfig(row);
   const state = modulesOf(raw, row.framework || "CAR");
+  await applyEadValidation(state, row);
   const [snapshots, latestRevision] = await Promise.all([
     query(
       "SELECT id, snapshot_no, status, config_hash, created_by, created_at FROM rule_config_snapshot WHERE rule_version_id = ? ORDER BY snapshot_no DESC",
@@ -482,7 +513,9 @@ export async function ruleVersionOverview(id) {
       liquidityProducts: ((raw.liquidity && raw.liquidity.liquidity_product) || []).length
     },
     snapshots,
-    revision: Number(latestRevision[0] && latestRevision[0].revision) || 0
+    revision: Number(latestRevision[0] && latestRevision[0].revision) || 0,
+    appliedInCalculation: APPLIED_IN_CALCULATION,
+    calculationNote: CALCULATION_NOTE
   };
 }
 
@@ -545,7 +578,7 @@ export async function createRuleConfigSnapshot(ruleVersionId, actor = "", status
     ruleVersionId, objectType: "rule_config_snapshot", objectKey: id, action: "SNAPSHOT",
     after: { snapshotNo, configHash, status }, actor
   });
-  return { id, snapshotNo, configHash, status };
+  return { id, snapshotNo, configHash, status, appliedInCalculation: APPLIED_IN_CALCULATION, calculationNote: CALCULATION_NOTE };
 }
 
 export async function publishRuleVersion(id, actor = "") {
@@ -718,7 +751,9 @@ export async function compareSnapshots(leftId, rightId) {
     left: { id: left.id, version: left.version, snapshotNo: left.snapshot_no, hash: left.config_hash, createdAt: left.created_at },
     right: { id: right.id, version: right.version, snapshotNo: right.snapshot_no, hash: right.config_hash, createdAt: right.created_at },
     sameHash: left.config_hash === right.config_hash,
-    changes
+    changes,
+    appliedInCalculation: APPLIED_IN_CALCULATION,
+    calculationNote: CALCULATION_NOTE
   };
 }
 
@@ -817,7 +852,9 @@ export async function getRuleSnapshot(snapshotId, includeItems = true) {
   const snapshot = await snapshotById(snapshotId);
   return {
     ...snapshot,
-    items: includeItems ? await snapshotItems(snapshotId) : undefined
+    items: includeItems ? await snapshotItems(snapshotId) : undefined,
+    appliedInCalculation: APPLIED_IN_CALCULATION,
+    calculationNote: CALCULATION_NOTE
   };
 }
 

@@ -74,6 +74,7 @@ DROP TABLE IF EXISTS hqla_review;
 DROP TABLE IF EXISTS hqla_audit_log;
 DROP TABLE IF EXISTS hqla_task;
 DROP TABLE IF EXISTS hqla_reference;
+DROP TABLE IF EXISTS liquidity_data_standard;
 DROP TABLE IF EXISTS liquidity_product_field;
 DROP TABLE IF EXISTS liquidity_product_group;
 DROP TABLE IF EXISTS liquidity_field_group;
@@ -81,6 +82,7 @@ DROP TABLE IF EXISTS liquidity_dictionary_item;
 DROP TABLE IF EXISTS liquidity_dictionary;
 DROP TABLE IF EXISTS liquidity_rule_scope;
 DROP TABLE IF EXISTS liquidity_product;
+DROP TABLE IF EXISTS liquidity_rule_revision;
 DROP TABLE IF EXISTS liquidity_rule;
 DROP TABLE IF EXISTS liquidity_param_table;
 DROP TABLE IF EXISTS liquidity_param;
@@ -558,10 +560,19 @@ CREATE TABLE measure_batch (
   template_id VARCHAR(80) NOT NULL DEFAULT '',
   template_fingerprint CHAR(64) NOT NULL DEFAULT '',
   request_id VARCHAR(80) NOT NULL DEFAULT '',
+  request_key VARCHAR(80) GENERATED ALWAYS AS (NULLIF(request_id, '')) STORED,
+  import_key VARCHAR(40) GENERATED ALWAYS AS (NULLIF(import_batch_id, '')) STORED,
+  operator VARCHAR(64) NOT NULL DEFAULT '',
+  task_deleted TINYINT NOT NULL DEFAULT 0,
+  deleted_task_id VARCHAR(40) NOT NULL DEFAULT '',
+  deleted_at VARCHAR(32) NOT NULL DEFAULT '',
   KEY idx_batch_date (base_date),
   KEY idx_batch_version (rule_version_id),
   KEY idx_measure_batch_import (import_batch_id),
-  UNIQUE KEY uq_measure_batch_name (name)
+  KEY idx_measure_batch_deleted (task_deleted, deleted_task_id),
+  UNIQUE KEY uq_measure_batch_name (name),
+  UNIQUE KEY uk_measure_batch_request (request_key),
+  UNIQUE KEY uk_measure_batch_import (import_key)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS measure_import_batch (
@@ -823,6 +834,31 @@ CREATE TABLE liquidity_dictionary_item (
   UNIQUE KEY uk_liquidity_dictionary_item (jurisdiction, rule_version, dict_code, item_code)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE liquidity_data_standard (
+  id VARCHAR(180) NOT NULL PRIMARY KEY,
+  jurisdiction CHAR(2) NOT NULL,
+  rule_version VARCHAR(40) NOT NULL,
+  standard_code VARCHAR(64) NOT NULL,
+  name VARCHAR(64) NOT NULL DEFAULT '',
+  label VARCHAR(128) NOT NULL,
+  label_en VARCHAR(128) NOT NULL DEFAULT '',
+  data_type VARCHAR(24) NOT NULL DEFAULT 'STRING',
+  value_type VARCHAR(24) NOT NULL DEFAULT 'FREE_TEXT',
+  dictionary VARCHAR(64) NOT NULL DEFAULT '',
+  options_json JSON NULL,
+  unit VARCHAR(24) NOT NULL DEFAULT '',
+  precision_digits INT NULL,
+  nullable TINYINT NULL,
+  missing_policy VARCHAR(24) NOT NULL DEFAULT 'manual_review',
+  description VARCHAR(500) NOT NULL DEFAULT '',
+  aliases_json JSON NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'ACTIVE',
+  sort_order INT NOT NULL DEFAULT 0,
+  updated_at VARCHAR(32) NOT NULL DEFAULT '',
+  UNIQUE KEY uk_liquidity_data_standard (jurisdiction, rule_version, standard_code),
+  KEY idx_liquidity_data_standard_status (jurisdiction, rule_version, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE liquidity_rule_scope (
   id VARCHAR(180) NOT NULL PRIMARY KEY,
   jurisdiction CHAR(2) NOT NULL,
@@ -845,6 +881,7 @@ CREATE TABLE liquidity_product_field (
   field_name VARCHAR(128) NOT NULL DEFAULT '',
   category VARCHAR(64) NOT NULL DEFAULT '',
   field_group VARCHAR(64) NOT NULL DEFAULT '',
+  standard_code VARCHAR(64) NOT NULL DEFAULT '',
   group_order INT NOT NULL DEFAULT 0,
   data_type VARCHAR(24) NOT NULL DEFAULT 'STRING',
   role VARCHAR(24) NOT NULL DEFAULT 'NONE',
@@ -858,7 +895,8 @@ CREATE TABLE liquidity_product_field (
   sort_order INT NOT NULL DEFAULT 0,
   attributes_json JSON NULL,
   UNIQUE KEY uk_liquidity_field (jurisdiction, rule_version, product_code, field_code),
-  KEY idx_liquidity_field_product (jurisdiction, rule_version, product_code)
+  KEY idx_liquidity_field_product (jurisdiction, rule_version, product_code),
+  KEY idx_liquidity_field_standard (jurisdiction, rule_version, standard_code)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE liquidity_rule (
@@ -875,12 +913,41 @@ CREATE TABLE liquidity_rule (
   rule_type VARCHAR(24) NOT NULL DEFAULT '',
   rule_type_name VARCHAR(64) NOT NULL DEFAULT '',
   condition_text TEXT NULL,
+  condition_json JSON NULL,
+  condition_mode VARCHAR(16) NOT NULL DEFAULT 'TEXT_FALLBACK',
+  condition_version SMALLINT NOT NULL DEFAULT 1,
+  condition_hash CHAR(64) NOT NULL DEFAULT '',
+  condition_text_original TEXT NULL,
   result_text TEXT NULL,
+  result_json JSON NULL,
   basis VARCHAR(128) NOT NULL DEFAULT '',
   description TEXT NULL,
   products_json JSON NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'ACTIVE',
+  revision INT NOT NULL DEFAULT 1,
+  updated_by VARCHAR(64) NOT NULL DEFAULT '',
+  updated_at VARCHAR(32) NOT NULL DEFAULT '',
   UNIQUE KEY uk_liquidity_rule (jurisdiction, rule_version, rule_id),
-  KEY idx_liquidity_rule_side (jurisdiction, rule_version, side)
+  KEY idx_liquidity_rule_side (jurisdiction, rule_version, side),
+  KEY idx_liquidity_rule_mode (jurisdiction, rule_version, condition_mode, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE liquidity_rule_revision (
+  id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  jurisdiction CHAR(2) NOT NULL,
+  rule_version VARCHAR(40) NOT NULL,
+  rule_id VARCHAR(64) NOT NULL,
+  revision_no INT NOT NULL,
+  action VARCHAR(24) NOT NULL,
+  actor VARCHAR(64) NOT NULL DEFAULT '',
+  created_at VARCHAR(32) NOT NULL DEFAULT '',
+  changed_fields_json JSON NULL,
+  before_json LONGTEXT NULL,
+  after_json LONGTEXT NULL,
+  condition_hash_before CHAR(64) NOT NULL DEFAULT '',
+  condition_hash_after CHAR(64) NOT NULL DEFAULT '',
+  UNIQUE KEY uk_liquidity_rule_revision (jurisdiction, rule_version, rule_id, revision_no),
+  KEY idx_liquidity_rule_revision_time (jurisdiction, rule_version, rule_id, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE liquidity_param_table (

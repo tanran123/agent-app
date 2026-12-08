@@ -6,6 +6,11 @@
  */
 
 import { query } from "./db.js";
+import { assertJurisdiction, canAccessJurisdiction } from "./access.js";
+import { APPLIED_IN_CALCULATION, CALCULATION_NOTE } from "./liquidityCalculation.js";
+import { resolveVersionRef } from "./ruleVersion.js";
+import { assertVersionWritable } from "./configAudit.js";
+import { assertSchema } from "./health.js";
 
 function fail(status, message) {
   const error = new Error(message);
@@ -96,7 +101,38 @@ async function versionContext(params = {}) {
   return { jurisdiction: jur, version };
 }
 
+async function assertLiquidityWritable(jurisdiction, version) {
+  await assertVersionWritable(await resolveVersionRef(version, jurisdiction));
+}
+
 // ---------------------------------------------------------------- 行 → 对象
+
+const LIQUIDITY_DATA_TYPES = ["STRING", "INTEGER", "DECIMAL", "DATE", "BOOLEAN", "CURRENCY", "PERCENT"];
+const LIQUIDITY_VALUE_TYPES = ["FREE_TEXT", "CODE_DICT", "NUM_RANGE", "BOOLEAN", "DATE_RANGE"];
+const LIQUIDITY_MISSING_POLICIES = ["fail", "manual_review", "not_applicable", "default"];
+const STANDARD_CODE_PATTERN = /^LQ_[A-Z0-9_]+$/;
+
+function standardOut(row) {
+  return {
+    standardCode: row.standard_code,
+    name: row.name || "",
+    label: row.label || "",
+    labelEn: row.label_en || "",
+    dataType: row.data_type || "STRING",
+    valueType: row.value_type || "FREE_TEXT",
+    dictionary: row.dictionary || "",
+    options: parseJson(row.options_json, []),
+    unit: row.unit || "",
+    precision: row.precision_digits == null ? null : Number(row.precision_digits),
+    nullable: row.nullable == null ? null : !!Number(row.nullable),
+    missingPolicy: row.missing_policy || "manual_review",
+    description: row.description || "",
+    aliases: parseJson(row.aliases_json, []),
+    status: row.status || "ACTIVE",
+    sortOrder: Number(row.sort_order) || 0,
+    updatedAt: row.updated_at || ""
+  };
+}
 
 function fieldOut(row) {
   const attributes = parseJson(row.attributes_json, {});
@@ -105,6 +141,7 @@ function fieldOut(row) {
     name: row.field_name,
     category: row.category,
     group: row.field_group,
+    standardCode: row.standard_code || "",
     groupOrder: Number(row.group_order) || 0,
     dataType: row.data_type,
     role: row.role,
@@ -162,13 +199,23 @@ function ruleOut(row) {
     ruleType: row.rule_type,
     ruleTypeName: row.rule_type_name,
     condition: row.condition_text || "",
+    conditionJson: parseJson(row.condition_json, null),
+    conditionMode: row.condition_mode || "TEXT_FALLBACK",
+    conditionVersion: Number(row.condition_version) || 1,
+    conditionHash: row.condition_hash || "",
     result: row.result_text || "",
+    resultJson: parseJson(row.result_json, null),
     basis: row.basis || "",
     description: row.description || "",
     products: parseJson(row.products_json, []),
     inputs: ruleInputs(row),
     outputs: resultKeys(row.result_text || ""),
-    status: "ACTIVE"
+    status: row.status || "ACTIVE",
+    revision: Number(row.revision) || 1,
+    updatedBy: row.updated_by || "",
+    updatedAt: row.updated_at || "",
+    appliedInCalculation: APPLIED_IN_CALCULATION,
+    calculationNote: CALCULATION_NOTE
   };
 }
 
@@ -375,8 +422,8 @@ function fieldReferences(fields, groups, scopes, packages, fieldCodeSet, product
   return map;
 }
 
-function item(key, label, weight, status, detail, module, target, applicable = true) {
-  return { key, label, weight, status, detail, module, target, applicable };
+function item(key, label, weight, status, detail, module, target, applicable = true, focus = "") {
+  return { key, label, weight, status, detail, module, target, applicable, focus };
 }
 
 function completenessOf(product, ctx) {
@@ -415,15 +462,38 @@ function completenessOf(product, ctx) {
   const missingGroup = fields.filter((field) => !field.group || !groupCodes.has(field.group));
   const dictionaryFields = fields.filter((field) => field.valueType === "CODE_DICT" || (field.dictionary && field.dictionary !== ""));
   const missingDictionary = dictionaryFields.filter((field) => !field.dictionary || !ctx.dictionaryMap.has(field.dictionary));
-  const fieldStatus = !fields.length ? "TODO" : required.length && !missingGroup.length && !missingDictionary.length ? "DONE" : "PARTIAL";
+  const standardMap = ctx.standardMap || new Map();
+  const unboundFields = fields.filter((field) => field.status !== "DISABLED" && !field.standardCode);
+  const brokenStandards = fields.filter((field) => {
+    if (!field.standardCode) return false;
+    const standard = standardMap.get(field.standardCode);
+    if (!standard || standard.status !== "ACTIVE") return true;
+    return field.dataType !== standard.dataType
+      || field.valueType !== standard.valueType
+      || (field.dictionary || "") !== (standard.dictionary || "");
+  });
+  const fieldStatus = !fields.length
+    ? "TODO"
+    : brokenStandards.length
+      ? "ERROR"
+      : required.length && !missingGroup.length && !missingDictionary.length && !unboundFields.length
+        ? "DONE"
+        : "PARTIAL";
   const fieldDetail = !fields.length
     ? "尚未配置标准字段"
-    : missingGroup.length
-      ? missingGroup.length + " 个字段未归入有效分组"
-      : missingDictionary.length
-        ? missingDictionary.length + " 个枚举字段未关联码值字典"
-        : required.length + " 个必需字段已定义";
-  items.push(item("fields", "标准字段配置", 20, fieldStatus, fieldDetail, "fields", "fields"));
+    : brokenStandards.length
+      ? brokenStandards.length + " 个字段绑定的数据标准不存在、已停用或与标准不一致"
+      : missingGroup.length
+        ? missingGroup.length + " 个字段未归入有效分组"
+        : missingDictionary.length
+          ? missingDictionary.length + " 个枚举字段未关联码值字典"
+          : unboundFields.length
+            ? unboundFields.length + " 个字段未绑定数据标准"
+            : required.length + " 个必需字段已定义，数据标准均已绑定";
+  items.push(item(
+    "fields", "标准字段配置", 20, fieldStatus, fieldDetail, "fields", "fields", true,
+    brokenStandards.length ? "standard-invalid" : unboundFields.length ? "standard-unbound" : ""
+  ));
 
   const referencedDictionaries = [...new Set(dictionaryFields.map((field) => field.dictionary).filter(Boolean))];
   if (!referencedDictionaries.length) {
@@ -519,7 +589,7 @@ function productOut(row, ctx) {
 async function loadVersionContext(jurisdiction, version, productCode = "") {
   const productFilter = productCode ? " AND product_code = ?" : "";
   const productParams = productCode ? [jurisdiction, version, productCode] : [jurisdiction, version];
-  const [productRows, fieldRows, ruleRows, groupRows, fieldGroupRows, dictionaryRows, itemRows, scopeRows, metaRows] = await Promise.all([
+  const [productRows, fieldRows, ruleRows, groupRows, fieldGroupRows, dictionaryRows, itemRows, standardRows, scopeRows, metaRows] = await Promise.all([
     query(
       `SELECT * FROM liquidity_product WHERE jurisdiction = ? AND rule_version = ?${productCode ? " AND code = ?" : ""} ORDER BY side, category, name`,
       productCode ? [jurisdiction, version, productCode] : [jurisdiction, version]
@@ -539,6 +609,7 @@ async function loadVersionContext(jurisdiction, version, productCode = "") {
     ),
     query("SELECT * FROM liquidity_dictionary WHERE jurisdiction = ? AND rule_version = ? ORDER BY dict_code", [jurisdiction, version]),
     query("SELECT * FROM liquidity_dictionary_item WHERE jurisdiction = ? AND rule_version = ? ORDER BY dict_code, sort_order, id", [jurisdiction, version]),
+    query("SELECT * FROM liquidity_data_standard WHERE jurisdiction = ? AND rule_version = ? ORDER BY sort_order, standard_code", [jurisdiction, version]),
     query(
       `SELECT * FROM liquidity_rule_scope WHERE jurisdiction = ? AND rule_version = ?${productFilter} ORDER BY product_code, group_code, package_id`,
       productParams
@@ -553,11 +624,24 @@ async function loadVersionContext(jurisdiction, version, productCode = "") {
   });
   const dictionaries = dictionaryRows.map((row) => dictionaryOut(row, itemsByDict.get(row.dict_code) || []));
   const dictionaryMap = new Map(dictionaries.map((entry) => [entry.code, entry]));
+  const standards = standardRows.map(standardOut);
+  const standardMap = new Map(standards.map((entry) => [entry.standardCode, entry]));
 
+  const standardUsage = new Map();
   const fieldsByProduct = new Map();
   fieldRows.forEach((row) => {
     if (!fieldsByProduct.has(row.product_code)) fieldsByProduct.set(row.product_code, []);
     fieldsByProduct.get(row.product_code).push(fieldOut(row));
+    if (row.standard_code) {
+      const usage = standardUsage.get(row.standard_code) || { fields: 0, products: new Set() };
+      usage.fields += 1;
+      usage.products.add(row.product_code);
+      standardUsage.set(row.standard_code, usage);
+    }
+  });
+  standards.forEach((standard) => {
+    const usage = standardUsage.get(standard.standardCode);
+    standard.usage = { fields: usage ? usage.fields : 0, products: usage ? usage.products.size : 0 };
   });
 
   const scopesByProduct = new Map();
@@ -604,7 +688,7 @@ async function loadVersionContext(jurisdiction, version, productCode = "") {
   return {
     jurisdiction, version, meta,
     productRows, fieldsByProduct, groupsByProduct, fieldGroupsByProduct, scopesByProduct,
-    dictionaries, dictionaryMap, rules, packages, packageMap
+    dictionaries, dictionaryMap, standards, standardMap, rules, packages, packageMap
   };
 }
 
@@ -617,6 +701,8 @@ function productContext(ctx, row) {
     scopes: ctx.scopesByProduct.get(row.code) || [],
     dictionaries: ctx.dictionaries,
     dictionaryMap: ctx.dictionaryMap,
+    standards: ctx.standards,
+    standardMap: ctx.standardMap,
     rules: ctx.rules,
     packages: ctx.packages,
     packageMap: ctx.packageMap,
@@ -624,19 +710,31 @@ function productContext(ctx, row) {
   };
 }
 
-export async function listLiquidityProducts(params = {}) {
+export async function listLiquidityProducts(params = {}, actor = null) {
+  await assertSchema("liquidity");
   const { jurisdiction, version } = await versionContext(params);
+  if (actor && !canAccessJurisdiction(actor, jurisdiction)) {
+    return {
+      jurisdiction, version, meta: null, products: [],
+      appliedInCalculation: APPLIED_IN_CALCULATION, calculationNote: CALCULATION_NOTE,
+      readOnly: true, readOnlyReason: "没有该司法管辖区的流动性配置访问权限"
+    };
+  }
   const ctx = await loadVersionContext(jurisdiction, version);
   return {
     jurisdiction,
     version,
     meta: ctx.meta,
+    appliedInCalculation: APPLIED_IN_CALCULATION,
+    calculationNote: CALCULATION_NOTE,
     products: ctx.productRows.map((row) => productOut(row, productContext(ctx, row)))
   };
 }
 
-export async function getLiquidityProduct(code, params = {}) {
+export async function getLiquidityProduct(code, params = {}, actor = null) {
+  await assertSchema("liquidity");
   const { jurisdiction, version } = await versionContext(params);
+  if (actor) assertJurisdiction(actor, jurisdiction, "没有该司法管辖区的流动性配置访问权限");
   const ctx = await loadVersionContext(jurisdiction, version, code);
   const row = ctx.productRows.find((item) => item.code === code);
   if (!row) throw fail(404, "没有找到这个流动性产品");
@@ -645,16 +743,240 @@ export async function getLiquidityProduct(code, params = {}) {
     jurisdiction,
     version,
     product: productOut(row, context),
+    appliedInCalculation: APPLIED_IN_CALCULATION,
+    calculationNote: CALCULATION_NOTE,
     rulePackages: ctx.packages.map((pack) => ({
       ...pack,
       rules: pack.rules.map((rule) => ({ ...rule, applicable: appliesToProduct(rule, code) }))
     })),
     ruleScopes: context.scopes,
-    dictionaries: ctx.dictionaries.filter((entry) => entry.type === "PUBLIC" || entry.productCode === code)
+    dictionaries: ctx.dictionaries.filter((entry) => entry.type === "PUBLIC" || entry.productCode === code),
+    standardDictionaries: ctx.dictionaries,
+    standards: ctx.standards
   };
 }
 
+// ---------------------------------------------------------------- 数据标准
+
+export async function listLiquidityDataStandards(params = {}) {
+  await assertSchema("liquidity");
+  const { jurisdiction, version } = await versionContext(params);
+  const [rows, usageRows, fieldStatsRows] = await Promise.all([
+    query(
+      "SELECT * FROM liquidity_data_standard WHERE jurisdiction = ? AND rule_version = ? ORDER BY sort_order, standard_code",
+      [jurisdiction, version]
+    ),
+    query(
+      `SELECT standard_code, COUNT(*) AS fieldCount, COUNT(DISTINCT product_code) AS productCount
+         FROM liquidity_product_field
+        WHERE jurisdiction = ? AND rule_version = ? AND standard_code <> ''
+        GROUP BY standard_code`,
+      [jurisdiction, version]
+    ),
+    query(
+      `SELECT COUNT(*) AS total,
+              SUM(CASE WHEN standard_code <> '' THEN 1 ELSE 0 END) AS bound,
+              SUM(CASE WHEN standard_code = '' THEN 1 ELSE 0 END) AS unbound,
+              COUNT(DISTINCT product_code) AS products
+         FROM liquidity_product_field
+        WHERE jurisdiction = ? AND rule_version = ? AND status <> 'DISABLED'`,
+      [jurisdiction, version]
+    )
+  ]);
+  const usage = new Map(usageRows.map((row) => [
+    row.standard_code,
+    { fields: Number(row.fieldCount) || 0, products: Number(row.productCount) || 0 }
+  ]));
+  const standards = rows.map((row) => {
+    const entry = standardOut(row);
+    return {
+      ...entry,
+      usage: usage.get(entry.standardCode) || { fields: 0, products: 0 }
+    };
+  });
+  const fieldStats = fieldStatsRows[0] || {};
+  const total = standards.length;
+  const referenced = standards.filter((entry) => entry.usage.fields > 0).length;
+  return {
+    jurisdiction,
+    version,
+    standards,
+    summary: {
+      total,
+      active: standards.filter((entry) => entry.status === "ACTIVE").length,
+      referenced,
+      unreferenced: total - referenced,
+      fieldTotal: Number(fieldStats.total) || 0,
+      boundFields: Number(fieldStats.bound) || 0,
+      unboundFields: Number(fieldStats.unbound) || 0,
+      products: Number(fieldStats.products) || 0
+    }
+  };
+}
+
+export async function saveLiquidityDataStandard(body = {}) {
+  const { jurisdiction, version } = await versionContext(body);
+  await assertLiquidityWritable(jurisdiction, version);
+  const originalCode = text(body.originalCode || body.original_code, 64).trim().toUpperCase();
+  const standardCode = text(body.standardCode || body.standard_code, 64).trim().toUpperCase();
+  if (!standardCode) throw fail(400, "标准编码不能为空");
+  if (!STANDARD_CODE_PATTERN.test(standardCode)) {
+    throw fail(400, "标准编码必须以 LQ_ 开头，只能使用大写字母、数字和下划线");
+  }
+  const label = text(body.label, 128).trim();
+  if (!label) throw fail(400, "标准中文名不能为空");
+  const dataType = text(body.dataType || body.data_type || "STRING", 24).toUpperCase();
+  if (!LIQUIDITY_DATA_TYPES.includes(dataType)) throw fail(400, "数据类型不合法");
+  const valueType = text(body.valueType || body.value_type || "FREE_TEXT", 24).toUpperCase();
+  if (!LIQUIDITY_VALUE_TYPES.includes(valueType)) throw fail(400, "值域类型不合法");
+  const dictionary = text(body.dictionary, 64).trim();
+  if (dictionary) {
+    const dictRows = await query(
+      "SELECT dict_code, dict_type, status FROM liquidity_dictionary WHERE jurisdiction = ? AND rule_version = ? AND dict_code = ? LIMIT 1",
+      [jurisdiction, version, dictionary]
+    );
+    if (!dictRows.length) throw fail(400, "码值字典 " + dictionary + " 不存在");
+    if (dictRows[0].dict_type !== "PUBLIC") throw fail(400, "数据标准只能绑定 PUBLIC 码值字典");
+    if (dictRows[0].status !== "ACTIVE") throw fail(400, "码值字典 " + dictionary + " 已停用");
+    const itemRows = await query(
+      "SELECT COUNT(*) AS n FROM liquidity_dictionary_item WHERE jurisdiction = ? AND rule_version = ? AND dict_code = ? AND status = 'ACTIVE'",
+      [jurisdiction, version, dictionary]
+    );
+    if (!Number(itemRows[0] && itemRows[0].n)) throw fail(400, "码值字典 " + dictionary + " 没有有效码值");
+  }
+  if (valueType === "CODE_DICT" && !dictionary) throw fail(400, "值域类型为码值字典时必须选择码值字典");
+  const options = Array.isArray(body.options)
+    ? body.options
+      .filter((item) => item && (item.code != null || item.label != null))
+      .map((item) => ({
+        code: text(item.code == null ? item.label : item.code, 64),
+        label: text(item.label == null ? item.code : item.label, 128)
+      }))
+      .filter((item) => item.code)
+    : [];
+  const standardOptions = valueType === "FREE_TEXT" || valueType === "NUM_RANGE" ? options : [];
+  const precision = body.precision == null || body.precision === "" ? null : Number(body.precision);
+  if (precision != null && (!Number.isInteger(precision) || precision < 0)) throw fail(400, "精度必须是非负整数");
+  const nullable = body.nullable == null ? null : !!body.nullable;
+  const missingPolicy = LIQUIDITY_MISSING_POLICIES.includes(body.missingPolicy) ? body.missingPolicy : "manual_review";
+  const status = body.status === "DISABLED" ? "DISABLED" : "ACTIVE";
+  const aliases = Array.isArray(body.aliases) ? body.aliases.map((item) => text(item, 64)).filter(Boolean) : [];
+
+  const lookupCode = originalCode || standardCode;
+  const existing = await query(
+    "SELECT * FROM liquidity_data_standard WHERE jurisdiction = ? AND rule_version = ? AND standard_code = ? LIMIT 1",
+    [jurisdiction, version, lookupCode]
+  );
+  if (originalCode && !existing.length) throw fail(404, "没有找到数据标准 " + originalCode);
+  if (!originalCode && existing.length) throw fail(409, "标准编码 " + standardCode + " 已存在");
+  if (existing.length && originalCode && standardCode !== originalCode) {
+    const taken = await query(
+      "SELECT 1 FROM liquidity_data_standard WHERE jurisdiction = ? AND rule_version = ? AND standard_code = ? LIMIT 1",
+      [jurisdiction, version, standardCode]
+    );
+    if (taken.length) throw fail(409, "标准编码 " + standardCode + " 已存在");
+  }
+  const usageRows = await query(
+    "SELECT COUNT(*) AS n FROM liquidity_product_field WHERE jurisdiction = ? AND rule_version = ? AND standard_code = ?",
+    [jurisdiction, version, lookupCode]
+  );
+  const usage = Number(usageRows[0] && usageRows[0].n) || 0;
+  if (existing.length) {
+    if (usage > 0 && originalCode && standardCode !== originalCode) {
+      throw fail(409, "数据标准 " + originalCode + " 已被 " + usage + " 个字段引用，不能修改编码");
+    }
+    if (usage > 0 && (
+      dataType !== (existing[0].data_type || "STRING")
+      || valueType !== (existing[0].value_type || "FREE_TEXT")
+      || (dictionary || "") !== (existing[0].dictionary || "")
+    )) {
+      throw fail(409, "数据标准 " + lookupCode + " 已被 " + usage + " 个字段引用，不能修改数据类型、值域或字典");
+    }
+    if (usage > 0 && status === "DISABLED" && existing[0].status !== "DISABLED") {
+      throw fail(409, "数据标准 " + lookupCode + " 已被 " + usage + " 个字段引用，不能停用");
+    }
+  }
+  let sortOrder = num(body.sortOrder);
+  if (body.sortOrder == null) {
+    if (existing.length) {
+      sortOrder = Number(existing[0].sort_order) || 0;
+    } else {
+      const maxRows = await query(
+        "SELECT COALESCE(MAX(sort_order), 0) AS maxOrder FROM liquidity_data_standard WHERE jurisdiction = ? AND rule_version = ?",
+        [jurisdiction, version]
+      );
+      sortOrder = num(maxRows[0] && maxRows[0].maxOrder) + 1;
+    }
+  }
+  const name = text(body.name || standardCode.replace(/^(LQ_|STD_)/, "").toLowerCase(), 64);
+  const params = [
+    standardCode, name, label, text(body.labelEn || body.label_en, 128), dataType, valueType,
+    dictionary, JSON.stringify(standardOptions), text(body.unit, 24), precision,
+    nullable == null ? null : (nullable ? 1 : 0), missingPolicy, text(body.description, 500),
+    JSON.stringify(aliases), status, sortOrder, nowText()
+  ];
+  if (existing.length) {
+    await query(
+      `UPDATE liquidity_data_standard
+          SET standard_code = ?, name = ?, label = ?, label_en = ?, data_type = ?, value_type = ?,
+              dictionary = ?, options_json = ?, unit = ?, precision_digits = ?, nullable = ?,
+              missing_policy = ?, description = ?, aliases_json = ?, status = ?, sort_order = ?,
+              updated_at = ?
+        WHERE id = ?`,
+      [...params, existing[0].id]
+    );
+  } else {
+    await query(
+      `INSERT INTO liquidity_data_standard
+         (standard_code, name, label, label_en, data_type, value_type, dictionary, options_json,
+          unit, precision_digits, nullable, missing_policy, description, aliases_json, status,
+          sort_order, updated_at, id, jurisdiction, rule_version)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        ...params, uid(jurisdiction, version, "std", standardCode), jurisdiction, version
+      ]
+    );
+  }
+  // 数据标准是数据类型、值域和字典的唯一来源；保存后同步所有已绑定字段。
+  await query(
+    `UPDATE liquidity_product_field
+        SET data_type = ?, value_type = ?, dictionary = ?
+      WHERE jurisdiction = ? AND rule_version = ? AND standard_code = ?`,
+    [dataType, valueType, dictionary, jurisdiction, version, standardCode]
+  );
+  const enumValues = standardOptions.map((item) => item.code).filter(Boolean);
+  const boundFields = await query(
+    "SELECT id, attributes_json FROM liquidity_product_field WHERE jurisdiction = ? AND rule_version = ? AND standard_code = ?",
+    [jurisdiction, version, standardCode]
+  );
+  for (const row of boundFields) {
+    const attributes = parseJson(row.attributes_json, {});
+    attributes.enum = enumValues;
+    await query("UPDATE liquidity_product_field SET attributes_json = ? WHERE id = ?", [JSON.stringify(attributes), row.id]);
+  }
+  return listLiquidityDataStandards({ jurisdiction, version });
+}
+
+export async function deleteLiquidityDataStandard(standardCode, params = {}) {
+  const { jurisdiction, version } = await versionContext(params);
+  await assertLiquidityWritable(jurisdiction, version);
+  const code = text(standardCode, 64).trim().toUpperCase();
+  if (!code) throw fail(400, "标准编码不能为空");
+  const used = await query(
+    "SELECT COUNT(*) AS n FROM liquidity_product_field WHERE jurisdiction = ? AND rule_version = ? AND standard_code = ?",
+    [jurisdiction, version, code]
+  );
+  const count = Number(used[0] && used[0].n) || 0;
+  if (count > 0) throw fail(409, "数据标准 " + code + " 已被 " + count + " 个标准字段引用，请先解除绑定");
+  await query(
+    "DELETE FROM liquidity_data_standard WHERE jurisdiction = ? AND rule_version = ? AND standard_code = ?",
+    [jurisdiction, version, code]
+  );
+  return { ok: true };
+}
+
 export async function listLiquidityDictionaries(params = {}) {
+  await assertSchema("liquidity");
   const { jurisdiction, version } = await versionContext(params);
   const productCode = String(params.product_code || params.productCode || "");
   const ctx = await loadVersionContext(jurisdiction, version);
@@ -666,6 +988,7 @@ export async function listLiquidityDictionaries(params = {}) {
 }
 
 export async function liquidityMeta(params = {}) {
+  await assertSchema("liquidity");
   const { jurisdiction, version } = await versionContext(params);
   const ctx = await loadVersionContext(jurisdiction, version);
   const versions = await liquidityVersions(jurisdiction);
@@ -701,17 +1024,37 @@ export async function liquidityMeta(params = {}) {
   };
 }
 
-export async function liquidityRules(params = {}) {
+export async function liquidityRules(params = {}, actor = null) {
+  await assertSchema("liquidity");
   const { jurisdiction, version } = await versionContext(params);
-  const rows = await query(
-    "SELECT * FROM liquidity_rule WHERE jurisdiction = ? AND rule_version = ? ORDER BY sequence_no, priority DESC, rule_id",
-    [jurisdiction, version]
-  );
-  return { jurisdiction, version, rules: rows.map(ruleOut) };
+  if (actor && !canAccessJurisdiction(actor, jurisdiction)) {
+    return {
+      jurisdiction, version, versionStatus: "", rules: [],
+      appliedInCalculation: APPLIED_IN_CALCULATION, calculationNote: CALCULATION_NOTE,
+      readOnly: true, readOnlyReason: "没有该司法管辖区的规则配置访问权限"
+    };
+  }
+  const [rows, versionRows] = await Promise.all([
+    query(
+      "SELECT * FROM liquidity_rule WHERE jurisdiction = ? AND rule_version = ? ORDER BY sequence_no, priority DESC, rule_id",
+      [jurisdiction, version]
+    ),
+    query("SELECT status FROM rule_version WHERE jurisdiction = ? AND version = ? LIMIT 1", [jurisdiction, version])
+  ]);
+  return {
+    jurisdiction,
+    version,
+    versionStatus: versionRows[0] ? versionRows[0].status : "",
+    appliedInCalculation: APPLIED_IN_CALCULATION,
+    calculationNote: CALCULATION_NOTE,
+    rules: rows.map(ruleOut)
+  };
 }
 
-export async function liquidityParams(params = {}) {
+export async function liquidityParams(params = {}, actor = null) {
+  await assertSchema("liquidity");
   const { jurisdiction, version } = await versionContext(params);
+  if (actor) assertJurisdiction(actor, jurisdiction, "没有该司法管辖区的规则配置访问权限");
   const [paramRows, tables, lists, metaRows] = await Promise.all([
     query("SELECT * FROM liquidity_param WHERE jurisdiction = ? AND rule_version = ? ORDER BY param_id", [jurisdiction, version]),
     query("SELECT * FROM liquidity_param_table WHERE jurisdiction = ? AND rule_version = ? ORDER BY table_id", [jurisdiction, version]),
@@ -958,6 +1301,11 @@ export async function deleteLiquidityDictionary(dictCode, params = {}) {
     [jurisdiction, version, dictCode]
   );
   if (Number(used[0] && used[0].n) > 0) throw fail(409, "该字典已被标准字段引用，不能删除");
+  const standards = await query(
+    "SELECT COUNT(*) AS n FROM liquidity_data_standard WHERE jurisdiction = ? AND rule_version = ? AND dictionary = ?",
+    [jurisdiction, version, dictCode]
+  );
+  if (Number(standards[0] && standards[0].n) > 0) throw fail(409, "该字典已被数据标准引用，不能删除");
   await query("DELETE FROM liquidity_dictionary_item WHERE jurisdiction = ? AND rule_version = ? AND dict_code = ?", [jurisdiction, version, dictCode]);
   await query("DELETE FROM liquidity_dictionary WHERE jurisdiction = ? AND rule_version = ? AND dict_code = ?", [jurisdiction, version, dictCode]);
   return { ok: true };
@@ -1103,10 +1451,10 @@ export async function copyLiquidityProduct(code, body = {}) {
   await query(
     `INSERT INTO liquidity_product_field
        (jurisdiction, rule_version, product_code, field_code, field_name, category, field_group,
-        group_order, data_type, role, required, value_type, dictionary, source_column,
+        standard_code, group_order, data_type, role, required, value_type, dictionary, source_column,
         aliases_json, description, status, sort_order, attributes_json)
      SELECT jurisdiction, rule_version, ?, field_code, field_name, category, field_group,
-            group_order, data_type, role, required, value_type, dictionary, source_column,
+            standard_code, group_order, data_type, role, required, value_type, dictionary, source_column,
             aliases_json, description, status, sort_order, attributes_json
        FROM liquidity_product_field
       WHERE jurisdiction = ? AND rule_version = ? AND product_code = ?`,
@@ -1208,25 +1556,63 @@ export async function deleteLiquidityProduct(code, params = {}) {
   return { ok: true };
 }
 
+async function findLiquidityStandard(jurisdiction, version, standardCode) {
+  const rows = await query(
+    "SELECT * FROM liquidity_data_standard WHERE jurisdiction = ? AND rule_version = ? AND standard_code = ? LIMIT 1",
+    [jurisdiction, version, standardCode]
+  );
+  return rows.length ? standardOut(rows[0]) : null;
+}
+
 export async function saveLiquidityField(code, body = {}) {
   const { jurisdiction, version } = await versionContext(body);
+  await assertLiquidityWritable(jurisdiction, version);
   const fieldCode = text(body.code || body.fieldCode, 64).trim();
   if (!fieldCode) throw fail(400, "字段编码不能为空");
   if (!String(body.name || "").trim()) throw fail(400, "字段名称不能为空");
+  const hasStandardCode = Object.prototype.hasOwnProperty.call(body, "standardCode")
+    || Object.prototype.hasOwnProperty.call(body, "standard_code");
+  let standardCode = text(body.standardCode || body.standard_code, 64).trim().toUpperCase();
+  if (!hasStandardCode) {
+    // 旧客户端保存字段时不带 standardCode，保留已有绑定，避免把标准关系清空。
+    const existing = await query(
+      "SELECT standard_code FROM liquidity_product_field WHERE jurisdiction = ? AND rule_version = ? AND product_code = ? AND field_code = ? LIMIT 1",
+      [jurisdiction, version, code, fieldCode]
+    );
+    standardCode = existing.length ? existing[0].standard_code || "" : "";
+  }
+  let standard = null;
+  if (standardCode) {
+    standard = await findLiquidityStandard(jurisdiction, version, standardCode);
+    if (!standard) throw fail(400, "数据标准 " + standardCode + " 不存在");
+    if (standard.status !== "ACTIVE") throw fail(400, "数据标准 " + standardCode + " 已停用");
+  }
   const rows = await query(
     "SELECT COALESCE(MAX(sort_order), 0) AS maxOrder FROM liquidity_product_field WHERE jurisdiction = ? AND rule_version = ? AND product_code = ?",
     [jurisdiction, version, code]
   );
   const order = num(rows[0] && rows[0].maxOrder) + 1;
+  const dataType = standard ? standard.dataType : text(body.dataType || "STRING", 24);
+  const valueType = standard ? standard.valueType : text(body.valueType || "FREE_TEXT", 24);
+  const dictionary = standard ? standard.dictionary : text(body.dictionary, 64);
+  const unit = body.unit != null && String(body.unit) !== "" ? text(body.unit, 24) : (standard ? standard.unit : "");
+  const precision = body.precision == null || body.precision === ""
+    ? (standard ? standard.precision : null)
+    : Number(body.precision);
+  const nullable = body.nullable == null ? (standard ? standard.nullable : null) : !!body.nullable;
+  const description = text(body.description || (standard ? standard.description : ""), 500);
+  const enumValues = standard
+    ? (standard.valueType === "CODE_DICT" ? [] : (standard.options || []).map((item) => item.code).filter(Boolean))
+    : (Array.isArray(body.enum) ? body.enum : []);
   const attributes = {
     ...(body.attributes && typeof body.attributes === "object" ? body.attributes : {}),
     businessType: body.businessType || "",
-    unit: body.unit || "",
-    precision: body.precision == null || body.precision === "" ? null : Number(body.precision),
-    nullable: body.nullable == null ? null : !!body.nullable,
+    unit,
+    precision,
+    nullable,
     defaultValue: body.defaultValue == null ? null : body.defaultValue,
     sourceType: body.sourceType || "",
-    enum: Array.isArray(body.enum) ? body.enum : [],
+    enum: enumValues,
     hint: body.hint || "",
     example: body.example || "",
     requiredNote: body.requiredNote || ""
@@ -1234,23 +1620,24 @@ export async function saveLiquidityField(code, body = {}) {
   await query(
     `INSERT INTO liquidity_product_field
        (jurisdiction, rule_version, product_code, field_code, field_name, category, field_group,
-        group_order, data_type, role, required, value_type, dictionary, source_column,
+        standard_code, group_order, data_type, role, required, value_type, dictionary, source_column,
         aliases_json, description, status, sort_order, attributes_json)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON DUPLICATE KEY UPDATE
        field_name = VALUES(field_name), category = VALUES(category), field_group = VALUES(field_group),
-       group_order = VALUES(group_order), data_type = VALUES(data_type), role = VALUES(role),
-       required = VALUES(required), value_type = VALUES(value_type), dictionary = VALUES(dictionary),
+       standard_code = VALUES(standard_code), group_order = VALUES(group_order),
+       data_type = VALUES(data_type), role = VALUES(role), required = VALUES(required),
+       value_type = VALUES(value_type), dictionary = VALUES(dictionary),
        source_column = VALUES(source_column), aliases_json = VALUES(aliases_json),
        description = VALUES(description), status = VALUES(status),
        attributes_json = VALUES(attributes_json)`,
     [
       jurisdiction, version, code, fieldCode, text(body.name, 128), text(body.category, 64),
-      text(body.group, 64), num(body.groupOrder), text(body.dataType || "STRING", 24),
-      text(body.role || "NONE", 24), body.required ? 1 : 0, text(body.valueType || "FREE_TEXT", 24),
-      text(body.dictionary, 64), text(body.source, 128),
+      text(body.group, 64), standardCode, num(body.groupOrder), text(dataType, 24),
+      text(body.role || "NONE", 24), body.required ? 1 : 0, text(valueType, 24),
+      text(dictionary, 64), text(body.source, 128),
       JSON.stringify(Array.isArray(body.aliases) ? body.aliases : []),
-      text(body.description, 500), text(body.status || "ACTIVE", 16), order, JSON.stringify(attributes)
+      description, text(body.status || "ACTIVE", 16), order, JSON.stringify(attributes)
     ]
   );
   return getLiquidityProduct(code, { jurisdiction, version });
@@ -1258,6 +1645,7 @@ export async function saveLiquidityField(code, body = {}) {
 
 export async function deleteLiquidityField(code, fieldCode, params = {}) {
   const { jurisdiction, version } = await versionContext(params);
+  await assertLiquidityWritable(jurisdiction, version);
   const groups = await query(
     "SELECT group_name, conditions_json FROM liquidity_product_group WHERE jurisdiction = ? AND rule_version = ? AND product_code = ?",
     [jurisdiction, version, code]
