@@ -17,6 +17,7 @@ import { buildMeasureSchema, selectedSchema } from "./measureSchema.js";
 import { generateMeasureTemplate } from "./measureTemplate.js";
 import { loansFromTemplate, parseTemplateWorkbook } from "./measureIngest.js";
 import { validateTemplateLoans } from "./measureValidation.js";
+import { createUploadStore, demoRequiredError, duplicateSaveOutcome, requireUpload, resolveSaveSource, uploadExpiredError } from "./measureGuards.js";
 
 const require = createRequire(import.meta.url);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -655,13 +656,10 @@ const RAW_ALIAS = {
   "Customer Name": "name"
 };
 
-const uploads = new Map();
+const uploads = createUploadStore(4);
 
 function rememberUpload(id, item) {
   uploads.set(id, item);
-  if (uploads.size <= 4) return;
-  const oldest = [...uploads.entries()].sort((a, b) => a[1].at - b[1].at)[0];
-  uploads.delete(oldest[0]);
 }
 
 const READ_XLSX = `
@@ -912,7 +910,7 @@ print(json.dumps(suggest_product_types(payload.get("groups") or [], payload.get(
 `;
 
 function rowsForSampling(body) {
-  const stored = body && body.uploadId && uploads.get(String(body.uploadId));
+  const stored = body && body.uploadId ? requireUpload(uploads, body.uploadId) : null;
   const loans = stored && stored.pack && stored.pack.intake && stored.pack.intake.loans;
   if (Array.isArray(loans) && loans.length) return loans.map((loan) => loan.raw || {});
   return Array.isArray(body && body.samples) ? body.samples : [];
@@ -1557,6 +1555,7 @@ async function measureLoans(loans, intakeMeta, choices) {
 
 export async function measureDemo() {
   if (cached) return cached;
+  // 演示数据是显式数据源：调用方必须通过 demo 开关请求，返回值带可见标注。
   const mock = require(path.join(root, "server/data/mock_loans.cjs"));
   cached = await measureLoans(mock.MOCK_LOANS, {
     sheets: ["term-Loan", "Bonds", "Mortgage", "212 222 存放同业", "額度詳情表"],
@@ -1564,6 +1563,8 @@ export async function measureDemo() {
     headers: mock.RAW_SHEET_HEADERS,
     sourceFile: ""
   });
+  cached.demo = true;
+  cached.dataLabel = "演示数据";
   return cached;
 }
 
@@ -1906,7 +1907,7 @@ export async function readUploadedWorkbook(body) {
   const rawHeaderRow = body && body.headerRow;
   const headerRow = rawHeaderRow === 0 || rawHeaderRow === "0" ? 0 : (Number(rawHeaderRow) || 1);
   let id = String((body && body.uploadId) || "");
-  let stored = id && uploads.get(id);
+  let stored = id ? requireUpload(uploads, id) : null;
   let buffer = stored && stored.buffer;
   let filename = stored ? stored.filename : String((body && body.filename) || "上传.xlsx");
   if (!buffer) {
@@ -1914,6 +1915,7 @@ export async function readUploadedWorkbook(body) {
     if (!content) {
       const error = new Error("没有上传文件");
       error.status = 400;
+      error.code = "UPLOAD_REQUIRED";
       throw error;
     }
     buffer = Buffer.from(content, "base64");
@@ -2147,9 +2149,10 @@ export function uploadOwner(uploadId) {
 }
 
 export function annotatedUpload(uploadId) {
-  const stored = uploads.get(String(uploadId || ""));
-  if (!stored || !stored.annotated) {
-    const error = new Error(stored && stored.workbookError ? stored.workbookError : "上传的工作簿已经不在，请重新导入后再下载");
+  const stored = requireUpload(uploads, uploadId);
+  if (!stored) throw uploadExpiredError();
+  if (!stored.annotated) {
+    const error = new Error(stored.workbookError || "上传的工作簿还没有可下载的分类结果，请先执行分类");
     error.status = 400;
     throw error;
   }
@@ -2529,12 +2532,8 @@ function applyWeightRows(pack, rows) {
 }
 
 export async function classifyUpload(uploadId, version = "", snapshotId = "") {
-  const stored = uploads.get(String(uploadId || ""));
-  if (!stored || !stored.buffer || !stored.pack) {
-    const error = new Error("上传的工作簿已经不在，请重新导入后再执行分类");
-    error.status = 400;
-    throw error;
-  }
+  const stored = requireUpload(uploads, uploadId);
+  if (!stored || !stored.buffer || !stored.pack) throw uploadExpiredError();
   const config = snapshotId ? await loadRwaConfig({ snapshotId, mode: "formal" }) : null;
   const versionDocs = config ? config.docs : (version ? await versionRuleDocuments(version) : null);
   if (versionDocs && versionDocs.registry && versionDocs.classification) {
@@ -2675,12 +2674,8 @@ export async function classifyUpload(uploadId, version = "", snapshotId = "") {
 }
 
 export async function weightUpload(uploadId, version = "", snapshotId = "") {
-  const stored = uploads.get(String(uploadId || ""));
-  if (!stored || !stored.pack) {
-    const error = new Error("上传的工作簿已经不在，请重新导入后再计算风险权重");
-    error.status = 400;
-    throw error;
-  }
+  const stored = requireUpload(uploads, uploadId);
+  if (!stored || !stored.pack) throw uploadExpiredError();
   const config = snapshotId ? await loadRwaConfig({ snapshotId, mode: "formal" }) : null;
   const ruleVersion = version || (config && config.version) || stored.pack.version || "";
   const docs = config ? config.docs : (ruleVersion ? await versionRuleDocuments(ruleVersion) : null);
@@ -2753,6 +2748,7 @@ let chosenDemo = null;
 export async function applyMeasureChoices(body) {
   const choices = choicesOf(body);
   if (body && body.uploadId) return readUploadedWorkbook(body);
+  if (!body || body.demo !== true) throw demoRequiredError();
   const mock = require(path.join(root, "server/data/mock_loans.cjs"));
   const pack = await measureLoans(mock.MOCK_LOANS, {
     sheets: ["term-Loan", "Bonds", "Mortgage", "212 222 存放同业", "額度詳情表"],
@@ -2762,7 +2758,7 @@ export async function applyMeasureChoices(body) {
   }, choices);
   const choiceId = "CH-" + Date.now().toString(36);
   chosenDemo = { id: choiceId, pack };
-  return { choiceId, ...pack };
+  return { choiceId, ...pack, demo: true, dataLabel: "演示数据" };
 }
 
 export async function readMeasureImportBatch(id) {
@@ -2874,7 +2870,8 @@ export async function saveMeasureRun(body) {
   }
   const importBatchId = String((body && body.importBatchId) || "").trim().slice(0, 40);
   const requestId = String((body && body.requestId) || "").trim().slice(0, 80);
-  const uploaded = body && body.uploadId && uploads.get(body.uploadId);
+  const uploaded = body && body.uploadId ? requireUpload(uploads, body.uploadId) : null;
+  const saveSource = resolveSaveSource(body, uploaded);
   const effectiveImportBatchId = importBatchId || (uploaded && uploaded.importBatchId) || "";
   if (effectiveImportBatchId || requestId) {
     const existing = await query(
@@ -2894,6 +2891,7 @@ export async function saveMeasureRun(body) {
     error.code = "BATCH_NAME_EXISTS";
     throw error;
   }
+  if (!uploaded && saveSource.demo !== true) throw demoRequiredError();
   const chosen = body && body.choiceId && chosenDemo && chosenDemo.id === body.choiceId ? chosenDemo.pack : null;
   const data = uploaded ? uploaded.pack : (chosen || await measureDemo());
   if (uploaded && uploaded.validation && Number(uploaded.validation.summary && uploaded.validation.summary.error) > 0) {
@@ -2935,7 +2933,9 @@ export async function saveMeasureRun(body) {
     sourceFile: data.sourceFile || "",
     importBatchId: effectiveImportBatchId,
     templateId: effectiveTemplateId,
-    templateFingerprint: effectiveTemplateFingerprint
+    templateFingerprint: effectiveTemplateFingerprint,
+    demo: !uploaded,
+    dataLabel: uploaded ? "" : "演示数据"
   };
   const header = {
     id,
@@ -3047,9 +3047,9 @@ export async function saveMeasureRun(body) {
     await conn.rollback();
     if (err && err.code === "ER_DUP_ENTRY") {
       const duplicate = await duplicateBatchRow({ requestId, importBatchId: effectiveImportBatchId, name });
-      if (duplicate && requestId && duplicate.request_id === requestId) return savedBatchViewFor(duplicate, body);
-      if (duplicate && effectiveImportBatchId && duplicate.import_batch_id === effectiveImportBatchId) return savedBatchViewFor(duplicate, body);
-      if (duplicate && duplicate.name === name) {
+      const outcome = duplicateSaveOutcome({ requestId, importBatchId: effectiveImportBatchId, name, duplicate });
+      if (outcome.kind === "existing") return savedBatchViewFor(duplicate, body);
+      if (outcome.kind === "name_taken") {
         const error = new Error("已经有这个批次名称。每次执行要用不同的批次名称");
         error.status = 409;
         error.code = "BATCH_NAME_EXISTS";
@@ -3075,6 +3075,8 @@ export async function saveMeasureRun(body) {
     importBatchId: effectiveImportBatchId,
     templateId: effectiveTemplateId,
     templateFingerprint: effectiveTemplateFingerprint,
+    demo: !uploaded,
+    dataLabel: uploaded ? "" : "演示数据",
     engineVersion: "rwa-v3.5"
   };
 }
@@ -3158,6 +3160,8 @@ export async function readMeasureRun(id) {
     ruleset: rules.ruleset || "",
     rulesetTitle: rules.rulesetTitle || "",
     products: rules.products || {},
+    demo: rules.demo === true,
+    dataLabel: rules.demo === true ? "演示数据" : "",
     summary,
     results: lines.map((line) => ({
       ...presentLine(line),
@@ -3190,6 +3194,7 @@ export async function auditWorkbook() {
         ["EAD 合计", data.summary.ead],
         ["信用风险 RWA", data.summary.rwa],
         ["正常 / 待复核 / 异常", data.summary.ok + " / " + data.summary.warning + " / " + data.summary.exception],
+        ["数据来源", "演示数据（内置模拟债项）"],
         ["说明", "底稿里的业务数据是内置模拟债项，计算口径与计量结果明细相同。"]
       ]
     },

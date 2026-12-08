@@ -32,6 +32,7 @@ async function loadMeasure() {
         taskDeleted: detail.taskDeleted,
         deletedTaskId: detail.deletedTaskId,
         deletedAt: detail.deletedAt,
+        demo: detail.demo === true,
         imported: 0,
         success: (detail.results || []).length,
         exception: (detail.results || []).filter((row) => row.status === "exception").length,
@@ -149,6 +150,7 @@ const classesOf = (data) => [...new Set((data.results || []).map((row) => row.ex
 <template>
   <AsyncView :load="loadMeasure">
     <template #default="{ data }">
+      <div v-if="data.batches.some((row) => row.demo)" class="notice warn" style="margin-bottom: 14px"><span class="ni">!</span><div>以下批次使用内置<b>演示数据</b>写入，仅用于演示和联调，不能作为正式计量结果。</div></div>
       <div class="grid c4" style="margin-bottom: 14px">
         <div class="kpi accent">
           <div class="k-label">债项总数</div>
@@ -186,7 +188,7 @@ const classesOf = (data) => [...new Set((data.results || []).map((row) => row.ex
             </thead>
             <tbody>
               <tr v-for="row in data.batches" :key="row.id" class="clickable" @click="batchId = batchId === row.id ? '' : row.id">
-                <td>{{ row.name }}</td>
+                <td>{{ row.name }} <span v-if="row.demo" class="tag warn">演示数据</span></td>
                 <td>{{ row.baseDate }}</td>
                 <td>{{ row.version }}</td>
                 <td class="num">{{ row.imported }}</td>

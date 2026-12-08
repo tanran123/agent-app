@@ -191,6 +191,14 @@ function clauseBody(row, referencedBy, relations) {
   };
 }
 
+function batchRules(row) {
+  try {
+    return typeof row.rules_json === "string" ? JSON.parse(row.rules_json || "{}") : (row.rules_json || {});
+  } catch {
+    return {};
+  }
+}
+
 function batch(row) {
   return {
     id: row.id,
@@ -211,6 +219,7 @@ function batch(row) {
     ruleVersionId: row.rule_version_id || "",
     snapshotId: row.snapshot_id || "",
     engineVersion: row.engine_version || "",
+    demo: batchRules(row).demo === true,
     operator: row.operator || "",
     taskDeleted: Boolean(row.task_deleted),
     deletedTaskId: row.deleted_task_id || "",
@@ -1524,6 +1533,8 @@ router.get("/batches/:id/lines", async (ctx) => {
     operator: batchRow.operator || "",
     ruleVersionId: batchRow.rule_version_id || "",
     snapshotId: batchRow.snapshot_id || "",
+    demo: batchRules(batchRow).demo === true,
+    dataLabel: batchRules(batchRow).demo === true ? "演示数据" : "",
     createdAt: batchRow.created_at || ""
   };
   ctx.body = rows.map((row) => ({ ...meta, ...row, ead: Number(row.ead), rwa: Number(row.rwa), detail: json(row.detail) }));

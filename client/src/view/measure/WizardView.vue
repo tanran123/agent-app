@@ -89,6 +89,7 @@ const steps = [
 ];
 
 const intake = computed(() => (pack.value && pack.value.intake) || null);
+const demoMode = computed(() => !uploadId.value && !!(pack.value && pack.value.demo));
 const sheetsLabel = computed(() => {
   const read = (pack.value && pack.value.sheetsRead) || [];
   return read.length ? read.join("、") : sheet.value;
@@ -527,6 +528,7 @@ async function applyChoices() {
   try {
     replacePack(await applyMeasureChoices({
       uploadId: uploadId.value,
+      demo: !uploadId.value && !!(pack.value && pack.value.demo),
       sheet: sheet.value,
       headerRow: headerRow.value,
       version: (currentVersion.value && currentVersion.value.version) || "",
@@ -585,6 +587,7 @@ async function fillMappings() {
     });
     replacePack(await applyMeasureChoices({
       uploadId: uploadId.value,
+      demo: !uploadId.value && !!(pack.value && pack.value.demo),
       sheet: sheet.value,
       headerRow: headerRow.value,
       version: (currentVersion.value && currentVersion.value.version) || "",
@@ -733,6 +736,7 @@ async function finish(n) {
         version: version.version || "",
         baseDate: session.baseDate,
         uploadId: uploadId.value,
+        demo: demoMode.value,
         choiceId: choiceId.value,
         taskId: taskCtx.value ? taskCtx.value.task.id : "",
         snapshotId: snapshotId.value,
@@ -1145,6 +1149,7 @@ async function restoreUploadedBook() {
   });
   const book = await applyMeasureChoices({
     uploadId: uploadId.value,
+    demo: !uploadId.value && !!(pack.value && pack.value.demo),
     sheet: sheet.value,
     headerRow: headerRow.value,
     amountColumn: amountColumn.value,
@@ -1224,6 +1229,7 @@ onMounted(async () => {
       <span class="ni">i</span>
       <div>本次向导由主任务「{{ taskCtx.task.name }}」的子任务「{{ taskCtx.sub.name }}」触发。监管规则版本 {{ taskCtx.task.version }}、机构 {{ taskCtx.task.institution }} 继承主任务，本次不能修改。正式计量绑定配置快照 <span class="mono">{{ taskCtx.task.snapshotId || "未绑定" }}</span>，计量写入数据库后自动归档到这个子任务。</div>
     </div>
+    <div v-if="demoMode" class="notice warn"><span class="ni">!</span><div>当前页面使用的是内置<b>演示数据</b>，不是上传的真实工作簿。写入的批次会标注「演示数据」，不能作为正式计量结果。</div></div>
     <div v-if="taskError" class="notice danger"><span class="ni">!</span><div>{{ taskError }}</div></div>
     <div v-if="restoreNotice" class="notice" :class="restoreTone"><span class="ni">{{ restoreTone === "warn" ? "!" : "i" }}</span><div>{{ restoreNotice }}</div></div>
     <div class="panel" style="margin-bottom: 12px">
