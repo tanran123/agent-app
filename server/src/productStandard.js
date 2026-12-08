@@ -1,5 +1,6 @@
 import { query } from "./db.js";
 import { resolveVersionRef } from "./ruleVersion.js";
+import { requestContext } from "./requestContext.js";
 
 /**
  * EAD / 信用风险缓释配置共用的产品清单。
@@ -50,7 +51,21 @@ function legacyProducts(products, fields) {
   }));
 }
 
+/**
+ * 产品清单在一次请求内只算一次：发布链路里校验、EAD 读取、概览都要它，
+ * 每次重算要拉全量产品注册与字段映射文档（约 300ms）。缓存挂在请求上下文上，
+ * 不跨请求共享，写操作之后不会读到旧值。
+ */
 export async function configProducts(version = "") {
+  const store = requestContext.getStore();
+  if (!store) return loadConfigProducts(version);
+  if (!store.configProductsCache) store.configProductsCache = new Map();
+  const key = String(version || "");
+  if (!store.configProductsCache.has(key)) store.configProductsCache.set(key, loadConfigProducts(version));
+  return store.configProductsCache.get(key);
+}
+
+async function loadConfigProducts(version = "") {
   const [registryRows, legacyRows, legacyFieldRows, mappingRows] = await Promise.all([
     query("SELECT rule_version, body FROM rule_document WHERE kind = 'product_registry'"),
     query("SELECT code, label, icon, color, rule_version FROM product_type ORDER BY code"),

@@ -16,6 +16,9 @@ if (existsSync(envFile)) {
 }
 
 export const pool = mysql.createPool({
+  // 数据库在远端：开压缩省掉大字段（规则文档/快照条目）的传输时间，
+  // 池里多留几条常驻连接，避免空闲后再操作又付一次握手（约 180ms）。
+  compress: true,
   host: process.env.MYSQL_HOST || "127.0.0.1",
   port: Number(process.env.MYSQL_PORT || 3306),
   user: process.env.MYSQL_USER || "root",
@@ -24,8 +27,8 @@ export const pool = mysql.createPool({
   charset: "utf8mb4",
   waitForConnections: true,
   connectionLimit: 16,
-  maxIdle: 4,
-  idleTimeout: 30000,
+  maxIdle: 16,
+  idleTimeout: 600000,
   connectTimeout: 10000,
   enableKeepAlive: true,
   keepAliveInitialDelay: 10000,
@@ -36,6 +39,13 @@ export const pool = mysql.createPool({
 pool.on("error", (err) => {
   console.error(err);
 });
+
+/** 远端库一次握手约 180ms；启动后先把常驻连接建好，首个业务请求不用再等握手。 */
+export function warmPool(size = 8) {
+  return Promise.all(
+    Array.from({ length: size }, () => pool.query("SELECT 1").catch(() => null))
+  );
+}
 
 /** 读查询遇到连接层瞬时错误时重试一次；写操作不重试，避免重复落库。 */
 const RETRYABLE = new Set(["PROTOCOL_CONNECTION_LOST", "ECONNRESET", "ETIMEDOUT", "EPIPE"]);

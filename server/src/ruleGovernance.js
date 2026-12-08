@@ -452,24 +452,25 @@ function modulesOf(raw, framework) {
   };
 }
 
-async function applyEadValidation(state, row) {
-  const ead = await readEadConfig({ version: row.version, jurisdiction: row.jurisdiction });
-  if (ead.issues.length) {
-    const texts = ead.issues.map((text) => "EAD 配置待补充：" + text);
-    state.errors.push(...texts);
-    const module = state.modules.find((item) => item.key === "ead");
-    if (module) {
-      module.status = "error";
-      module.errors.push(...texts);
-    }
+function eadConfigOf(row) {
+  return readEadConfig({ version: row.version, jurisdiction: row.jurisdiction });
+}
+
+function applyEadIssues(state, ead) {
+  if (!ead || !ead.issues.length) return;
+  const texts = ead.issues.map((text) => "EAD 配置待补充：" + text);
+  state.errors.push(...texts);
+  const module = state.modules.find((item) => item.key === "ead");
+  if (module) {
+    module.status = "error";
+    module.errors.push(...texts);
   }
 }
 
-export async function validateRuleVersion(id) {
-  const row = await versionRow(id);
-  const raw = await rawConfig(row);
+/** 校验状态只依赖 raw 与 EAD 配置，发布链路里算一次即可复用。 */
+function validationState(row, raw, ead) {
   const state = modulesOf(raw, row.framework || "CAR");
-  await applyEadValidation(state, row);
+  applyEadIssues(state, ead);
   // 发布门禁只约束新发布（draft）；已发布版本读取/既有快照不受影响。
   if (row.status === "draft" && raw.liquidity) {
     const liquidityIssues = liquidityRulePublishIssues(raw.liquidity);
@@ -483,6 +484,10 @@ export async function validateRuleVersion(id) {
       }
     }
   }
+  return state;
+}
+
+function validationPayload(row, state) {
   return {
     version: row.version,
     ruleVersionId: row.id,
@@ -495,17 +500,21 @@ export async function validateRuleVersion(id) {
   };
 }
 
-export async function ruleVersionOverview(id) {
+export async function validateRuleVersion(id) {
   const row = await versionRow(id);
-  const raw = await rawConfig(row);
+  const [raw, ead] = await Promise.all([rawConfig(row), eadConfigOf(row)]);
+  return validationPayload(row, validationState(row, raw, ead));
+}
+
+async function overviewOf(row, raw, ead) {
   const state = modulesOf(raw, row.framework || "CAR");
-  await applyEadValidation(state, row);
+  applyEadIssues(state, ead);
   const [snapshots, latestRevision] = await Promise.all([
     query(
       "SELECT id, snapshot_no, status, config_hash, excluded_rules_json, created_by, created_at FROM rule_config_snapshot WHERE rule_version_id = ? ORDER BY snapshot_no DESC",
-      [id]
+      [row.id]
     ),
-    query("SELECT MAX(revision) AS revision FROM config_revision WHERE rule_version_id = ?", [id])
+    query("SELECT MAX(revision) AS revision FROM config_revision WHERE rule_version_id = ?", [row.id])
   ]);
   const snapshotRows = snapshots.map((item) => ({
     ...item,
@@ -566,6 +575,12 @@ export async function ruleVersionOverview(id) {
   };
 }
 
+export async function ruleVersionOverview(id) {
+  const row = await versionRow(id);
+  const [raw, ead] = await Promise.all([rawConfig(row), eadConfigOf(row)]);
+  return overviewOf(row, raw, ead);
+}
+
 /** 事务执行器：发布/撤回的写入必须同进同退，避免“快照已生成、版本状态没更新”的半成品。 */
 async function withTransaction(fn) {
   const conn = await pool.getConnection();
@@ -587,8 +602,7 @@ async function withTransaction(fn) {
 }
 
 /** 把整版配置拆成快照条目。只读，放在事务外执行，缩短事务持有时间。 */
-async function buildSnapshotItems(row) {
-  const raw = await rawConfig(row);
+function snapshotItemsOf(raw) {
   const items = [];
   const push = (objectType, key, content) => {
     items.push({ objectType, objectKey: key, content, hash: hashOf(content) });
@@ -617,8 +631,14 @@ async function buildSnapshotItems(row) {
   return { items, configHash, excludedRules };
 }
 
-const SNAPSHOT_ITEM_BATCH_ROWS = 100;
-const SNAPSHOT_ITEM_BATCH_BYTES = 512 * 1024;
+/** 单次发布只读一遍配置：校验、快照、概览共用同一份 raw，避免三次重复查询。 */
+async function buildSnapshotItems(row) {
+  return snapshotItemsOf(await rawConfig(row));
+}
+
+// 单条语句塞更多行：远段数据库每次往返约 35ms，786 条从 8 条语句降到 2 条。
+const SNAPSHOT_ITEM_BATCH_ROWS = 400;
+const SNAPSHOT_ITEM_BATCH_BYTES = 4 * 1024 * 1024;
 const VERSION_STATUS_TEXT = { draft: "草稿", published: "已发布", superseded: "已被取代", disabled: "已停用" };
 
 /** 快照条目分批多行插入：近千条逐行写要二十多秒，这段时间进程一重启就留下半成品发布。 */
@@ -718,10 +738,12 @@ export async function publishRuleVersion(id, actor = "") {
   if (row.status !== "draft") {
     throw fail(409, "只有草稿版本可以发布，当前状态是" + statusTextOf(row.status));
   }
-  const validation = await validateRuleVersion(id);
+  // 一次读齐配置与 EAD：校验、快照构建、发布后的概览共用，避免同一请求里重复整表查询。
+  const [raw, ead] = await Promise.all([rawConfig(row), eadConfigOf(row)]);
+  const validation = validationPayload(row, validationState(row, raw, ead));
   if (!validation.ok) throw fail(400, "版本配置还有阻断问题，不能发布：" + validation.errors.slice(0, 5).join("；"));
 
-  const { items, configHash, excludedRules } = await buildSnapshotItems(row);
+  const { items, configHash, excludedRules } = snapshotItemsOf(raw);
   let snapshot;
   try {
     snapshot = await withTransaction(async (q) => {
@@ -772,7 +794,8 @@ export async function publishRuleVersion(id, actor = "") {
   }
   clearExposureCache(id);
   try {
-    return { ...(await ruleVersionOverview(id)), snapshot };
+    // 概览用发布后的版本行 + 已读到的配置拼装，提交后只剩两条查询。
+    return { ...(await overviewOf(await versionRow(id), raw, ead)), snapshot };
   } catch (err) {
     // 事务已经提交，概览拼装失败不能再让用户以为发布失败。
     return {

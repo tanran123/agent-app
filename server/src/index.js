@@ -3,7 +3,7 @@ import Router from "@koa/router";
 import cors from "@koa/cors";
 import bodyParser from "koa-bodyparser";
 import { Readable } from "node:stream";
-import { query } from "./db.js";
+import { query, warmPool } from "./db.js";
 import { annotatedUpload, applyMeasureChoices, auditWorkbook, classifyUpload, detectMeasureProducts, mapMeasureFields, measureDemo, measureProductCatalog, measureTemplateDownload, readClassifyTrace, readMeasureImportBatch, readMeasureRun, readUploadedWorkbook, saveMeasureRun, uploadOwner, weightUpload } from "./measure.js";
 import { paperView, uploadSamples } from "./paper.js";
 import {
@@ -2202,4 +2202,5 @@ schemaHealth({ fresh: true })
 const port = Number(process.env.PORT || 8780);
 app.listen(port, "127.0.0.1", () => {
   console.log("Koa listening on http://127.0.0.1:" + port);
+  warmPool().catch(() => {});
 });
