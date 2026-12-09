@@ -1,11 +1,12 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch, watchEffect } from "vue";
 import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router";
-import { applyMeasureChoices, classifyMeasure, detectMeasureProducts, fetchMeasure, fetchMeasureImportBatch, fetchMeasureProductCatalog, mapMeasureFields, measureTemplateUrl, saveMeasureRun, uploadWorkbook, weightMeasure } from "@/api/batch";
+import { applyMeasureChoices, classifyMeasure, detectMeasureProducts, fetchBatch, fetchBatchLines, fetchMeasure, fetchMeasureImportBatch, fetchMeasureProductCatalog, mapMeasureFields, measureTemplateUrl, saveMeasureRun, uploadWorkbook, weightMeasure } from "@/api/batch";
 import { archiveSubtask, fetchTask } from "@/api/tasks";
 import Drawer from "@/components/Drawer.vue";
 import MeasureIssueTable from "@/components/measure/MeasureIssueTable.vue";
 import MeasureProductPicker from "@/components/measure/MeasureProductPicker.vue";
+import MeasureBatchView from "@/components/measure/MeasureBatchView.vue";
 import { fetchProductStandardProducts } from "@/api/product";
 import { useContext } from "@/composables/useContext";
 import { askConfirm } from "@/utils/confirm";
@@ -107,12 +108,24 @@ const resultGap = computed(() => {
     blocked: !rows.length || missingEad.length > 0 || missingWeight.length > 0
   };
 });
+// 已归档子任务（带 batchId）进入只读查看模式：第 1–9 步都从已保存批次还原，
+// 不读取临时上传文件，也不允许继续编辑或重新计算。
+const viewBatch = ref(null);
+const viewLines = ref([]);
+const viewImport = ref(null);
+const viewLoading = ref(false);
+const viewError = ref("");
+const viewBatchId = computed(() => (taskCtx.value && taskCtx.value.sub && taskCtx.value.sub.batchId) || "");
+const isViewMode = computed(() => !!viewBatchId.value);
+// 从任务详情进来时，主任务或子任务读不到就停在错误提示，不能退回可编辑的新向导。
+const contextBlocked = computed(() => !!(route.query.task && route.query.sub) && !taskCtx.value);
 const maxStep = computed(() => {
+  if (isViewMode.value) return 9;
   let next = 1;
   for (let i = 1; i <= 9; i += 1) if (done.value[i]) next = i + 1;
   return Math.min(next, 9);
 });
-const hasProgress = computed(() => !savedId.value && (!!uploadId.value || step.value > 1 || Object.keys(done.value).length > 0));
+const hasProgress = computed(() => !isViewMode.value && !savedId.value && (!!uploadId.value || step.value > 1 || Object.keys(done.value).length > 0));
 
 // 开发环境专用：浏览器 Console 里用 __rwaWizard 查看每一步的中间结果。
 // 生产构建不会执行这段。
@@ -402,6 +415,36 @@ async function loadTaskContext() {
   }
 }
 watch(() => [session.ready, session.versions.length, session.orgs.length], applyTaskScope);
+
+async function loadViewBatch() {
+  const id = viewBatchId.value;
+  if (!id) return;
+  viewLoading.value = true;
+  viewError.value = "";
+  try {
+    const [batch, lines] = await Promise.all([fetchBatch(id), fetchBatchLines(id)]);
+    viewBatch.value = batch || null;
+    viewLines.value = Array.isArray(lines) ? lines : [];
+    const importId = batch && batch.importBatchId ? String(batch.importBatchId) : "";
+    if (importId) {
+      try {
+        viewImport.value = await fetchMeasureImportBatch(importId);
+      } catch (err) {
+        // 老批次可能没有导入记录；保留 null，由第三步显示“该批次未保存此步结果”。
+        viewImport.value = null;
+      }
+    }
+    const wanted = Number(route.query.step);
+    step.value = wanted >= 1 && wanted <= 9 ? wanted : 1;
+  } catch (err) {
+    viewBatch.value = null;
+    viewLines.value = [];
+    viewImport.value = null;
+    viewError.value = err.message || "历史批次没有读到";
+  } finally {
+    viewLoading.value = false;
+  }
+}
 function resetMemory() {
   autoProduct.value = {};
   autoColumn.value = {};
@@ -613,6 +656,10 @@ async function fillMappings() {
 }
 function go(index) {
   const n = index + 1;
+  if (isViewMode.value) {
+    step.value = n;
+    return;
+  }
   if (n <= maxStep.value) step.value = n;
 }
 function crmLabel(row) {
@@ -1024,7 +1071,7 @@ function draftPayload() {
   };
 }
 function persistDraft() {
-  if (!draftReady || restoring) return;
+  if (!draftReady || restoring || isViewMode.value) return;
   if (!hasProgress.value) {
     try { sessionStorage.removeItem(draftKey()); } catch { /* 忽略 */ }
     return;
@@ -1171,7 +1218,7 @@ function onBeforeUnload(event) {
   event.returnValue = "";
 }
 onBeforeRouteLeave(async () => {
-  if (!hasProgress.value) return true;
+  if (isViewMode.value || !hasProgress.value) return true;
   persistDraft();
   return askConfirm("计量向导还没有写入结果。离开后进度会保留在当前浏览器会话，下次打开可以恢复。", {
     title: "离开计量向导",
@@ -1186,7 +1233,7 @@ onBeforeUnmount(() => {
 });
 
 watch(scopeVersion, async (version) => {
-  if (!version) return;
+  if (isViewMode.value || !version) return;
   try {
     const list = await fetchProductStandardProducts(version);
     configuredProducts.value = (list || []).filter((item) => item.ruleVersion === version);
@@ -1199,6 +1246,7 @@ watch(scopeVersion, async (version) => {
   }
 });
 watch(() => snapshotId.value, () => {
+  if (isViewMode.value) return;
   selectedProducts.value = [];
   templateDownloaded.value = false;
   templateMeta.value = null;
@@ -1207,6 +1255,15 @@ watch(() => snapshotId.value, () => {
 onMounted(async () => {
   batchName.value = suggestedName();
   await loadTaskContext();
+  if (isViewMode.value) {
+    await loadViewBatch();
+    draftReady = true;
+    return;
+  }
+  if (contextBlocked.value) {
+    draftReady = true;
+    return;
+  }
   try {
     const [book, list] = await Promise.all([fetchMeasure(), fetchProductStandardProducts(scopeVersion.value)]);
     configuredProducts.value = (list || []).filter((item) => item.ruleVersion === scopeVersion.value);
@@ -1223,19 +1280,36 @@ onMounted(async () => {
 
 <template>
   <div v-if="error" class="notice danger"><span class="ni">!</span><div>{{ error }}</div></div>
-  <div v-else-if="!pack" class="loading"><span class="spin"></span>正在读取</div>
+  <div v-else-if="!pack && !viewBatch && !viewError && !taskError" class="loading"><span class="spin"></span>正在读取</div>
   <template v-else>
-    <div v-if="taskCtx" class="notice info">
+    <div v-if="taskCtx && !isViewMode" class="notice info">
       <span class="ni">i</span>
       <div>本次向导由主任务「{{ taskCtx.task.name }}」的子任务「{{ taskCtx.sub.name }}」触发。监管规则版本 {{ taskCtx.task.version }}、机构 {{ taskCtx.task.institution }} 继承主任务，本次不能修改。正式计量绑定配置快照 <span class="mono">{{ taskCtx.task.snapshotId || "未绑定" }}</span>，计量写入数据库后自动归档到这个子任务。</div>
     </div>
+    <div v-if="isViewMode" class="notice info view-banner">
+      <span class="ni">i</span>
+      <div class="view-banner-body">
+        <div>
+          <b>只读查看模式</b> · 历史批次「{{ (viewBatch && viewBatch.name) || (taskCtx && taskCtx.sub.batchName) || viewBatchId }}」。
+          第 1–9 步全部从已保存的批次数据还原：不重新上传、不重新计算，也不会修改已归档的结果。
+          <template v-if="taskCtx && taskCtx.sub.updatedAt">归档时间 {{ taskCtx.sub.updatedAt }}。</template>
+        </div>
+        <div class="btn-group">
+          <button type="button" class="btn sm primary" @click="router.push('/results?batch=' + viewBatchId)">从结果页查看</button>
+          <button type="button" class="btn sm" @click="router.push('/tasks/' + taskCtx.task.id)">返回任务详情</button>
+        </div>
+      </div>
+    </div>
+    <div v-if="viewError" class="notice danger"><span class="ni">!</span><div>历史批次没有读到：{{ viewError }}。可先用批次编号 {{ viewBatchId }} 在结果页查看。</div></div>
+    <div v-if="isViewMode && viewLoading" class="loading"><span class="spin"></span>正在读取历史批次</div>
     <div v-if="demoMode" class="notice warn"><span class="ni">!</span><div>当前页面使用的是内置<b>演示数据</b>，不是上传的真实工作簿。写入的批次会标注「演示数据」，不能作为正式计量结果。</div></div>
     <div v-if="taskError" class="notice danger"><span class="ni">!</span><div>{{ taskError }}</div></div>
     <div v-if="restoreNotice" class="notice" :class="restoreTone"><span class="ni">{{ restoreTone === "warn" ? "!" : "i" }}</span><div>{{ restoreNotice }}</div></div>
-    <div class="panel" style="margin-bottom: 12px">
+    <div v-if="!contextBlocked" class="panel" style="margin-bottom: 12px">
       <div class="panel-head">
         <h3>计量向导</h3>
-        <span class="sub">每一步的处理进度、成功数量与异常数量都会实时反映</span>
+        <span v-if="isViewMode" class="tag warn" style="margin-left: 8px">只读 · 历史批次</span>
+        <span class="sub">{{ isViewMode ? "点任一步回看当时的处理结果；全程只读，不会重新计算" : "每一步的处理进度、成功数量与异常数量都会实时反映" }}</span>
       </div>
       <div class="panel-body">
         <div class="steps">
@@ -1249,6 +1323,27 @@ onMounted(async () => {
       </div>
     </div>
 
+    <template v-if="isViewMode">
+      <MeasureBatchView
+        v-if="viewBatch"
+        :batch="viewBatch"
+        :lines="viewLines"
+        :import-batch="viewImport"
+        :step="step"
+      />
+      <div v-else-if="viewLoading" class="loading"><span class="spin"></span>正在读取历史批次</div>
+      <div v-else class="panel">
+        <div class="panel-head"><h3>历史批次没有读到</h3><span class="sub">批次 {{ viewBatchId }}</span></div>
+        <div class="panel-body">
+          <div class="notice danger"><span class="ni">!</span><div>{{ viewError || "批次数据不可用。" }}</div></div>
+          <div class="btn-group" style="margin-top: 12px">
+            <button type="button" class="btn primary" @click="router.push('/results?batch=' + viewBatchId)">从结果页查看</button>
+            <button type="button" class="btn" @click="router.push('/tasks/' + taskCtx.task.id)">返回任务详情</button>
+          </div>
+        </div>
+      </div>
+    </template>
+    <template v-else-if="!contextBlocked">
     <div v-if="step === 1" class="panel">
       <div class="panel-head"><h3>第一步：选择计量范围</h3><span class="sub">地区、版本和机构从已有配置里选。没有配置项时再填写</span></div>
       <div class="panel-body">
@@ -1762,6 +1857,7 @@ onMounted(async () => {
         </div>
       </div>
     </div>
+    </template>
 
   </template>
 
@@ -1785,3 +1881,11 @@ onMounted(async () => {
     </template>
   </Drawer>
 </template>
+
+<style scoped>
+.view-banner-body { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; }
+.view-banner-body .btn-group { margin: 0; }
+/* 九步在 1440 宽度下会超出面板，换行而不是横向裁掉最后几步。 */
+.steps { flex-wrap: wrap; row-gap: 2px; }
+.step { flex: 0 0 auto; }
+</style>

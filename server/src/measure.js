@@ -2796,6 +2796,7 @@ export async function readMeasureImportBatch(id) {
     productBySheet: parse(batch.product_by_sheet_json, {}),
     fileName: batch.file_name || "",
     fileHash: batch.file_hash || "",
+    fileAvailable: Boolean(batch.file_path && existsSync(batch.file_path)),
     status: batch.status || "",
     rowCount: Number(batch.row_count) || 0,
     successCount: Number(batch.success_count) || 0,
@@ -3157,6 +3158,7 @@ export async function readMeasureRun(id) {
     operator: batch.operator || "",
     ruleVersionId: batch.rule_version_id || "",
     snapshotId: batch.snapshot_id || "",
+    engineVersion: batch.engine_version || "",
     taskDeleted: Boolean(batch.task_deleted),
     deletedTaskId: batch.deleted_task_id || "",
     deletedAt: batch.deleted_at || "",
@@ -3165,6 +3167,15 @@ export async function readMeasureRun(id) {
     products: rules.products || {},
     demo: rules.demo === true,
     dataLabel: rules.demo === true ? "演示数据" : "",
+    importBatchId: batch.import_batch_id || "",
+    templateId: batch.template_id || "",
+    templateFingerprint: batch.template_fingerprint || "",
+    snapshotNo: rules.snapshotNo || null,
+    ruleDocs: {
+      classification: rules.classification || null,
+      weight: rules.weight || null,
+      exposure: rules.exposure || null
+    },
     summary,
     results: lines.map((line) => {
       const presented = presentLine(line);

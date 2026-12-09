@@ -209,7 +209,7 @@ async function openHqla(data, sub) {
                       </template>
                       <template v-else>
                         <button type="button" class="btn sm primary" @click="openWizard(data, sub)">
-                          {{ sub.status === "archived" ? "重新计量" : "进入计量" }}
+                          {{ sub.batchId ? "查看计量过程" : "进入计量" }}
                         </button>
                         <button v-if="sub.batchId" type="button" class="btn sm" @click="openResults(sub)">查看结果</button>
                       </template>
