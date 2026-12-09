@@ -91,6 +91,21 @@ const usageText = (standard) => {
   const usage = standard.usage || { fields: 0, products: 0 };
   return usage.fields + " 字段 / " + usage.products + " 产品";
 };
+const nameSubText = (standard) => [standard.name, standard.labelEn].filter(Boolean).join(" · ");
+const unitText = (standard) => (
+  (standard.unit || "—") + " / " + (standard.precision == null ? "—" : standard.precision)
+);
+const usageCount = (standard, key) => Number((standard.usage && standard.usage[key]) || 0);
+const isNumericColumn = (rows, column) => (
+  rows.length > 0 && rows.every((row) => typeof row[column] === "number")
+);
+const columnClass = (rows, column) => {
+  if (isNumericColumn(rows, column)) return "lq-col-num";
+  if (column === "basis_note") return "lq-col-note";
+  if (/(_id|_key)$/.test(column)) return "lq-col-key";
+  return "";
+};
+const cellText = (value) => (value == null ? "" : String(value));
 
 async function loadStandards() {
   standardLoading.value = true;
@@ -247,15 +262,23 @@ onMounted(load);
     <div v-if="tab === 'params'" class="panel">
       <div class="panel-head"><h3>参数</h3><span class="sub">{{ data.params.length }} 个参数，规则集通过参数 ID 引用</span></div>
       <div class="panel-body tight">
-        <table class="tbl">
-          <thead><tr><th>参数 ID</th><th>名称</th><th class="num">值</th><th>单位</th><th>依据</th></tr></thead>
+        <table class="tbl lq-data-table lq-params-table">
+          <thead>
+            <tr>
+              <th class="lq-p-id">参数 ID</th>
+              <th class="lq-p-name">名称</th>
+              <th class="lq-p-value num">值</th>
+              <th class="lq-p-unit">单位</th>
+              <th>依据</th>
+            </tr>
+          </thead>
           <tbody>
             <tr v-for="param in data.params" :key="param.id">
-              <td class="mono small">{{ param.id }}</td>
-              <td>{{ param.name }}</td>
+              <td class="mono" :title="param.id">{{ param.id }}</td>
+              <td :title="param.name">{{ param.name }}</td>
               <td class="num mono">{{ param.value }}</td>
-              <td class="small">{{ param.unit }}</td>
-              <td class="small dim">{{ param.basis }}</td>
+              <td :title="param.unit">{{ param.unit }}</td>
+              <td class="dim" :title="param.basis">{{ param.basis }}</td>
             </tr>
           </tbody>
         </table>
@@ -269,21 +292,26 @@ onMounted(load);
           <span class="sub mono">{{ table.id }}，{{ table.rows.length }} 行</span>
         </div>
         <div class="panel-body tight">
-          <table class="tbl">
+          <table class="tbl lq-data-table lq-grid-table">
             <thead>
               <tr>
-                <th v-for="column in Object.keys(table.rows[0] || {})" :key="column">{{ column }}</th>
+                <th v-for="column in Object.keys(table.rows[0] || {})" :key="column" :class="columnClass(table.rows, column)">{{ column }}</th>
               </tr>
             </thead>
             <tbody>
               <tr v-for="(row, index) in table.rows" :key="index">
-                <td v-for="column in Object.keys(table.rows[0] || {})" :key="column" :class="{ 'mono small': typeof row[column] === 'number' }">
+                <td
+                  v-for="column in Object.keys(table.rows[0] || {})"
+                  :key="column"
+                  :class="[columnClass(table.rows, column), { mono: typeof row[column] === 'number' }]"
+                  :title="cellText(row[column])"
+                >
                   {{ row[column] }}
                 </td>
               </tr>
             </tbody>
           </table>
-          <p class="dim" style="font-size: 11.5px; padding: 8px 10px 0">{{ table.note }}</p>
+          <p class="dim lq-table-note">{{ table.note }}</p>
         </div>
       </div>
     </template>
@@ -295,21 +323,26 @@ onMounted(load);
           <span class="sub mono">{{ list.id }}，{{ list.version }}，{{ list.items.length }} 项</span>
         </div>
         <div class="panel-body tight">
-          <table class="tbl">
+          <table class="tbl lq-data-table lq-grid-table">
             <thead>
               <tr>
-                <th v-for="column in Object.keys(list.items[0] || {})" :key="column">{{ column }}</th>
+                <th v-for="column in Object.keys(list.items[0] || {})" :key="column" :class="columnClass(list.items, column)">{{ column }}</th>
               </tr>
             </thead>
             <tbody>
               <tr v-for="(item, index) in list.items" :key="index">
-                <td v-for="column in Object.keys(list.items[0] || {})" :key="column" :class="{ 'mono small': column !== 'name' }">
+                <td
+                  v-for="column in Object.keys(list.items[0] || {})"
+                  :key="column"
+                  :class="columnClass(list.items, column)"
+                  :title="cellText(item[column])"
+                >
                   {{ item[column] }}
                 </td>
               </tr>
             </tbody>
           </table>
-          <p class="dim" style="font-size: 11.5px; padding: 8px 10px 0">{{ list.note }}</p>
+          <p class="dim lq-table-note">{{ list.note }}</p>
         </div>
       </div>
     </template>
@@ -317,60 +350,73 @@ onMounted(load);
     <div v-else class="panel">
       <div class="panel-head">
         <h3>数据标准</h3>
-        <span class="sub">
-          共 {{ standardSummary.total }} 个，有引用 {{ standardSummary.referenced }}，无引用 {{ standardSummary.unreferenced }}<template v-if="standardSummaryReady">；字段已绑定 {{ standardSummary.boundFields }} / {{ standardSummary.fieldTotal }}</template>
-        </span>
         <span class="spacer"></span>
         <button v-if="!published" type="button" class="btn sm primary" @click="openStandardCreate">＋ 新增标准</button>
       </div>
       <div class="panel-body">
         <p v-if="published" class="notice info">当前版本已发布，数据标准只读。</p>
         <p v-if="standardError" class="notice danger">{{ standardError }}</p>
-        <div class="lq-standard-filters">
-          <input v-model="standardQuery" type="search" placeholder="搜索编码 / 名称 / 说明 / 字典" />
-          <select v-model="standardStatus">
-            <option value="">全部状态</option>
-            <option value="ACTIVE">启用</option>
-            <option value="DISABLED">停用</option>
-          </select>
-          <select v-model="standardUsage">
-            <option value="">全部引用</option>
-            <option value="referenced">有引用</option>
-            <option value="unreferenced">无引用</option>
-          </select>
-          <span class="dim small">显示 {{ filteredStandards.length }} 个</span>
+        <div class="lq-standard-toolbar">
+          <div class="lq-standard-filters">
+            <input v-model="standardQuery" type="search" placeholder="搜索编码 / 名称 / 说明 / 字典" />
+            <select v-model="standardStatus">
+              <option value="">全部状态</option>
+              <option value="ACTIVE">启用</option>
+              <option value="DISABLED">停用</option>
+            </select>
+            <select v-model="standardUsage">
+              <option value="">全部引用</option>
+              <option value="referenced">有引用</option>
+              <option value="unreferenced">无引用</option>
+            </select>
+          </div>
+          <p class="lq-standard-summary">
+            <span>共 {{ standardSummary.total }} 个，当前显示 {{ filteredStandards.length }} 个</span>
+            <span>有引用 {{ standardSummary.referenced }}</span>
+            <span>无引用 {{ standardSummary.unreferenced }}</span>
+            <span v-if="standardSummaryReady">字段已绑定 {{ standardSummary.boundFields }} / {{ standardSummary.fieldTotal }}</span>
+          </p>
         </div>
         <p v-if="standardLoading" class="empty">正在读取数据标准…</p>
-        <table v-else-if="filteredStandards.length" class="tbl">
+        <table v-else-if="filteredStandards.length" class="tbl lq-data-table lq-standards-table">
           <thead>
             <tr>
-              <th>标准编码</th>
-              <th>名称</th>
-              <th style="width: 90px">数据类型</th>
-              <th style="width: 110px">值域类型</th>
-              <th>字典 / 枚举</th>
-              <th style="width: 110px">单位 / 精度</th>
-              <th style="width: 130px">引用</th>
-              <th style="width: 70px">状态</th>
-              <th style="width: 110px">操作</th>
+              <th class="lq-c-code">标准编码</th>
+              <th class="lq-c-name">名称</th>
+              <th class="lq-c-type">数据类型</th>
+              <th class="lq-c-vtype">值域类型</th>
+              <th class="lq-c-dict">字典 / 枚举</th>
+              <th class="lq-c-unit">单位 / 精度</th>
+              <th class="lq-c-usage num">引用</th>
+              <th class="lq-c-status center">状态</th>
+              <th class="lq-c-actions center">操作</th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="standard in filteredStandards" :key="standard.standardCode">
-              <td class="mono small">
-                <button type="button" class="lq-link" @click="openStandardView(standard)">{{ standard.standardCode }}</button>
+              <td>
+                <button type="button" class="lq-link mono" :title="standard.standardCode" @click="openStandardView(standard)">{{ standard.standardCode }}</button>
               </td>
               <td>
-                <strong>{{ standard.label }}</strong>
-                <div class="dim" style="font-size: 10.5px">{{ standard.name }}{{ standard.labelEn ? " · " + standard.labelEn : "" }}</div>
+                <span class="lq-name-label" :title="standard.label">{{ standard.label }}</span>
+                <span class="lq-name-sub" :title="nameSubText(standard)">{{ nameSubText(standard) }}</span>
               </td>
-              <td class="mono small">{{ standard.dataType }}</td>
-              <td class="small">{{ standard.valueType }}</td>
-              <td class="small">{{ dictionaryText(standard) }}</td>
-              <td class="small">{{ standard.unit || "—" }} / {{ standard.precision == null ? "—" : standard.precision }}</td>
-              <td class="small">{{ usageText(standard) }}</td>
-              <td><span class="tag" :class="standard.status === 'DISABLED' ? 'muted' : 'green'">{{ statusText(standard.status) }}</span></td>
-              <td class="num">
+              <td class="mono">{{ standard.dataType }}</td>
+              <td class="mono">{{ standard.valueType }}</td>
+              <td :title="dictionaryText(standard)">{{ dictionaryText(standard) }}</td>
+              <td class="lq-unit" :title="unitText(standard)">
+                <template v-if="standard.unit || standard.precision != null">
+                  <span class="lq-unit-main">{{ standard.unit || "—" }}</span>
+                  <span class="lq-unit-sub">精度 {{ standard.precision == null ? "—" : standard.precision }}</span>
+                </template>
+                <span v-else class="lq-unit-empty">—</span>
+              </td>
+              <td class="num lq-usage" :title="usageText(standard)">
+                <span>{{ usageCount(standard, "fields") }} 字段</span>
+                <span>{{ usageCount(standard, "products") }} 产品</span>
+              </td>
+              <td class="center"><span class="tag" :class="standard.status === 'DISABLED' ? 'muted' : 'green'">{{ statusText(standard.status) }}</span></td>
+              <td class="center lq-actions">
                 <button type="button" class="btn sm" @click="published ? openStandardView(standard) : openStandardEdit(standard)">
                   {{ published ? "查看" : "编辑" }}
                 </button>
@@ -405,7 +451,88 @@ onMounted(load);
 .lq-tabs { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .lq-tabs button { border: 1px solid var(--line); background: #fff; border-radius: 999px; padding: 5px 12px; font-size: 12px; color: #475569; }
 .lq-tabs button.on { background: var(--accent-soft); border-color: #a9cdbf; color: #134e3a; font-weight: 600; }
-.lq-standard-filters { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
-.lq-standard-filters input { width: 240px; height: 30px; padding: 0 9px; border: 1px solid var(--line); border-radius: 7px; font: inherit; font-size: 12px; }
-.lq-standard-filters select { width: auto; min-width: 110px; height: 30px; }
+
+/* 数据标准：筛选与摘要分两栏，摘要不再挤在标题行 */
+.lq-standard-toolbar { display: flex; align-items: center; gap: 10px 16px; flex-wrap: wrap; margin-bottom: 10px; }
+.lq-standard-filters { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+#auditBody .lq-standard-filters input[type="search"] {
+  width: 260px; height: 30px; padding: 0 10px; box-sizing: border-box; font-size: 12px;
+}
+#auditBody .lq-standard-filters select {
+  width: 118px; height: 30px; min-width: 0; padding: 0 8px; box-sizing: border-box; font-size: 12px;
+}
+.lq-standard-summary {
+  margin: 0 0 0 auto; display: flex; align-items: center; gap: 4px 10px; flex-wrap: wrap;
+  font-size: 11.5px; line-height: 1.5; color: var(--muted); font-variant-numeric: tabular-nums;
+}
+.lq-standard-summary span + span::before { content: "·"; margin-right: 8px; color: #cbd5e1; }
+
+/* 四个页签共用的一套紧凑数据表：列宽固定、单行省略、悬停看全文 */
+#auditBody .lq-data-table { table-layout: fixed; width: 100%; max-width: 100%; }
+#auditBody .lq-data-table th {
+  padding: 8px 10px; font-size: 11.5px; line-height: 1.4;
+}
+#auditBody .lq-data-table td {
+  padding: 6px 10px; font-size: 12.5px; line-height: 1.4;
+  vertical-align: middle; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+#auditBody .lq-data-table th.num,
+#auditBody .lq-data-table td.num { text-align: right; }
+#auditBody .lq-data-table th.center,
+#auditBody .lq-data-table td.center { text-align: center; }
+#auditBody .lq-data-table .mono { font-family: var(--mono); font-size: 11.5px; }
+#auditBody .lq-data-table .btn.sm { padding: 3px 6px; font-size: 11.5px; }
+
+/* 编码列：文本链，超长省略 */
+#auditBody .lq-standards-table .lq-link {
+  display: block; max-width: 100%; padding: 0; border: 0; background: none;
+  font-family: var(--mono); font-size: 11.5px; line-height: 1.6; color: #1d4ed8;
+  text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer;
+}
+#auditBody .lq-standards-table .lq-link:hover { text-decoration: underline; }
+
+/* 名称：中文名在上、字段名/英文名在下，两级各自单行省略 */
+#auditBody .lq-standards-table .lq-name-label {
+  display: block; font-size: 12.5px; font-weight: 600; line-height: 1.3;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+#auditBody .lq-standards-table .lq-name-sub {
+  display: block; font-size: 11px; line-height: 1.2; color: var(--muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+#auditBody .lq-standards-table .lq-usage span { display: block; line-height: 1.3; font-variant-numeric: tabular-nums; }
+#auditBody .lq-standards-table .lq-usage span + span { color: var(--muted); }
+#auditBody .lq-standards-table .lq-unit-main {
+  display: block; font-family: var(--mono); font-size: 11.5px; line-height: 1.3;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+#auditBody .lq-standards-table .lq-unit-sub {
+  display: block; font-size: 11px; line-height: 1.2; color: var(--muted); font-variant-numeric: tabular-nums;
+}
+#auditBody .lq-standards-table .lq-actions .btn.sm + .btn.sm { margin-left: 4px; }
+
+/* 数据标准列宽：编码/类型/引用固定，名称与字典按比例分配 */
+#auditBody .lq-standards-table th.lq-c-code { width: 165px; }
+#auditBody .lq-standards-table th.lq-c-name { width: 16.5%; }
+#auditBody .lq-standards-table th.lq-c-type { width: 82px; }
+#auditBody .lq-standards-table th.lq-c-vtype { width: 104px; }
+#auditBody .lq-standards-table th.lq-c-dict { width: 18.5%; }
+#auditBody .lq-standards-table th.lq-c-unit { width: 112px; }
+#auditBody .lq-standards-table th.lq-c-usage { width: 84px; }
+#auditBody .lq-standards-table th.lq-c-status { width: 62px; }
+#auditBody .lq-standards-table th.lq-c-actions { width: 100px; }
+
+/* 参数表列宽 */
+#auditBody .lq-params-table th.lq-p-id { width: 200px; }
+#auditBody .lq-params-table th.lq-p-name { width: 32%; }
+#auditBody .lq-params-table th.lq-p-value { width: 90px; }
+#auditBody .lq-params-table th.lq-p-unit { width: 90px; }
+
+/* 系数表 / 名单：数字右对齐、键列定宽、长说明列按比例 */
+#auditBody .lq-grid-table th.lq-col-num { width: 96px; text-align: right; }
+#auditBody .lq-grid-table th.lq-col-key { width: 210px; }
+#auditBody .lq-grid-table th.lq-col-note { width: 42%; }
+#auditBody .lq-grid-table td.lq-col-num { text-align: right; }
+
+#auditBody .lq-table-note { margin: 0; padding: 8px 14px 10px; font-size: 11.5px; line-height: 1.5; }
 </style>
