@@ -3,6 +3,8 @@ import request from './request'
 export const fetchBatches = () => request.get('/batches', { timeout: 60000 })
 
 export const fetchBatchLines = (id) => request.get('/batches/' + id + '/lines')
+export const fetchBatchLineTrace = (batchId, loanId) =>
+  request.get('/batches/' + encodeURIComponent(batchId) + '/lines/' + encodeURIComponent(loanId) + '/trace', { timeout: 30000 })
 
 export const createBatch = (body) => request.post('/batches', body)
 

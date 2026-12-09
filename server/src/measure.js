@@ -3192,6 +3192,44 @@ export async function readMeasureRun(id) {
   };
 }
 
+/**
+ * 单笔规则明细：只给追溯页用，列表接口不返回 classification / weight，避免逐笔几十 KB 的规则留痕塞进列表。
+ * 旧批次没有保存这两段时返回 available: false，由页面提示，不估算、不补字段。
+ */
+export async function readMeasureLineTrace(batchId, loanId) {
+  const rows = await query(
+    "SELECT * FROM measure_line WHERE batch_id = ? AND loan_id = ? ORDER BY id LIMIT 1",
+    [batchId, loanId]
+  );
+  if (!rows[0]) return null;
+  const row = rows[0];
+  const presented = presentLine(row);
+  const detail = documentOf(row.detail) || {};
+  const classification = detail.classification || null;
+  const weight = detail.weight || null;
+  const available = Boolean(classification || weight);
+  return {
+    batchId: row.batch_id,
+    loanId: row.loan_id,
+    available,
+    message: available ? "" : "该批次未保存规则明细",
+    exposureClass: presented.exposureClass,
+    exposureSubClass: presented.exposureSubClass,
+    riskWeight: presented.riskWeight,
+    ead: presented.ead,
+    rwa: presented.rwa,
+    status: presented.status,
+    matchedRule: presented.matchedRule,
+    reference: presented.reference,
+    classification,
+    weight,
+    facts: detail.facts || (classification && classification.facts) || null,
+    eadSteps: presented.eadSteps || [],
+    rwaSteps: presented.rwaSteps || [],
+    exceptions: presented.exceptions || []
+  };
+}
+
 function col(title, width) {
   return { title, width };
 }

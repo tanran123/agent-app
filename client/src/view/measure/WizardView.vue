@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch, watchEffect } from "v
 import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router";
 import { applyMeasureChoices, classifyMeasure, detectMeasureProducts, fetchBatch, fetchBatchLines, fetchMeasure, fetchMeasureImportBatch, fetchMeasureProductCatalog, mapMeasureFields, measureTemplateUrl, saveMeasureRun, uploadWorkbook, weightMeasure } from "@/api/batch";
 import { archiveSubtask, fetchTask } from "@/api/tasks";
-import Drawer from "@/components/Drawer.vue";
+import RuleTraceDrawer from "@/components/RuleTraceDrawer.vue";
 import MeasureIssueTable from "@/components/measure/MeasureIssueTable.vue";
 import MeasureProductPicker from "@/components/measure/MeasureProductPicker.vue";
 import MeasureBatchView from "@/components/measure/MeasureBatchView.vue";
@@ -1674,7 +1674,7 @@ onMounted(async () => {
                   <td class="mono dim">{{ row.matchedRule || "—" }}</td>
                   <td><span class="tag" :class="phaseStatus(row, 'classification') === 'ok' ? 'ok' : phaseStatus(row, 'classification') === 'warning' ? 'warn' : 'danger'">{{ phaseStatus(row, "classification") === "ok" ? "正常" : phaseStatus(row, "classification") === "warning" ? "待复核" : "异常" }}</span></td>
                   <td class="dim" style="max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap" :title="phaseExceptions(row, 'classification').map((item) => item.text).join('；')">{{ phaseExceptions(row, "classification").map((item) => item.text).join("；") || "—" }}</td>
-                  <td><button type="button" class="btn sm" @click="openTrace(row)">查看</button></td>
+                  <td><button type="button" class="btn sm" @click="openTrace(row)">查看规则</button></td>
                 </tr>
               </tbody>
             </table>
@@ -1715,7 +1715,7 @@ onMounted(async () => {
                   <td class="mono dim">{{ row.weight && row.weight.path ? row.weight.path : "—" }}</td>
                   <td><span class="tag" :class="phaseStatus(row, 'weight') === 'ok' ? 'ok' : phaseStatus(row, 'weight') === 'warning' ? 'warn' : 'danger'">{{ phaseStatus(row, "weight") === "ok" ? "正常" : phaseStatus(row, "weight") === "warning" ? "待复核" : "异常" }}</span></td>
                   <td class="dim" style="max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap" :title="phaseExceptions(row, 'weight').map((item) => item.text).join('；')">{{ phaseExceptions(row, "weight").map((item) => item.text).join("；") || "—" }}</td>
-                  <td><button type="button" class="btn sm" @click="openTrace(row)">查看</button></td>
+                  <td><button type="button" class="btn sm" @click="openTrace(row)">查看规则</button></td>
                 </tr>
               </tbody>
             </table>
@@ -1861,25 +1861,13 @@ onMounted(async () => {
 
   </template>
 
-  <Drawer :open="!!traceRow" wide :title="traceRow ? '债项 ' + traceRow.loanId + ' · 规则执行过程' : '规则执行过程'" @close="traceRow = null">
-    <template v-if="traceRow">
-      <div class="grid c2" style="margin-bottom: 12px">
-        <div class="kpi"><div class="k-label">产品族</div><div class="k-value sm">{{ productLabel(traceRow.product) }}</div></div>
-        <div class="kpi"><div class="k-label">暴露类别</div><div class="k-value sm">{{ traceRow.exposureClass || "未分类" }}</div></div>
-        <div class="kpi"><div class="k-label">风险权重</div><div class="k-value sm">{{ traceRow.riskWeight == null ? "人工复核" : pct(traceRow.riskWeight) }}</div></div>
-        <div class="kpi"><div class="k-label">状态</div><div class="k-value sm">{{ traceRow.status === "ok" ? "正常" : traceRow.status === "warning" ? "待复核" : "异常" }}</div></div>
-      </div>
-      <p v-if="(traceRow.exceptions || []).length" class="notice warn">
-        <span class="ni">!</span><div>{{ traceRow.exceptions.map((item) => item.text).join("；") }}</div>
-      </p>
-      <h4>暴露分类命中</h4>
-      <pre class="codeblock">{{ JSON.stringify(traceRow.classification || null, null, 2) }}</pre>
-      <h4>风险权重命中</h4>
-      <pre class="codeblock">{{ JSON.stringify(traceRow.weight || null, null, 2) }}</pre>
-      <h4>字段值</h4>
-      <pre class="codeblock">{{ JSON.stringify(traceRow.facts || {}, null, 2) }}</pre>
-    </template>
-  </Drawer>
+  <RuleTraceDrawer
+    :open="!!traceRow"
+    :title="traceRow ? '债项 ' + traceRow.loanId + ' · 规则追溯' : '规则追溯'"
+    :trace="traceRow"
+    empty-text="这一笔没有保存规则明细"
+    @close="traceRow = null"
+  />
 </template>
 
 <style scoped>

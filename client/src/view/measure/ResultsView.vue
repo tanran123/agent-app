@@ -1,10 +1,11 @@
 <script setup>
 import { ref, watch } from "vue";
 import { useRoute } from "vue-router";
-import { fetchBatch, fetchBatches } from "@/api/batch";
+import { fetchBatch, fetchBatchLineTrace, fetchBatches } from "@/api/batch";
 import { useContext } from "@/composables/useContext";
 import AsyncView from "@/components/AsyncView.vue";
 import Drawer from "@/components/Drawer.vue";
+import RuleTraceDrawer from "@/components/RuleTraceDrawer.vue";
 
 const route = useRoute();
 const { session, scopeVersion } = useContext();
@@ -59,6 +60,26 @@ const status = ref("");
 const word = ref("");
 const onlyBad = ref(false);
 const picked = ref(null);
+const traceOpen = ref(false);
+const traceRow = ref(null);
+const traceData = ref(null);
+const traceLoading = ref(false);
+const traceError = ref("");
+
+async function openRuleTrace(row) {
+  traceRow.value = row;
+  traceOpen.value = true;
+  traceData.value = null;
+  traceError.value = "";
+  traceLoading.value = true;
+  try {
+    traceData.value = await fetchBatchLineTrace(row.batchId, row.loanId);
+  } catch (err) {
+    traceError.value = err.message || "规则明细没有读到";
+  } finally {
+    traceLoading.value = false;
+  }
+}
 
 const STATUS = { ok: "正常", warning: "待复核", exception: "异常" };
 const TONE = { ok: "ok", warning: "warn", exception: "danger" };
@@ -255,7 +276,7 @@ const classesOf = (data) => [...new Set((data.results || []).map((row) => row.ex
               <tr>
                 <th>批次名称</th><th>债项编号</th><th>客户编号</th><th>产品类型</th><th>原始余额</th>
                 <th>暴露大类</th><th>暴露子类</th><th>命中规则</th><th>风险权重</th>
-                <th>表内 EAD</th><th>表外 EAD</th><th>信用风险 RWA</th><th>计量状态</th><th>监管依据</th>
+                <th>表内 EAD</th><th>表外 EAD</th><th>信用风险 RWA</th><th>计量状态</th><th>监管依据</th><th>规则追溯</th>
               </tr>
             </thead>
             <tbody>
@@ -277,12 +298,23 @@ const classesOf = (data) => [...new Set((data.results || []).map((row) => row.ex
                   <span v-if="row.ead == null" class="tag danger" style="margin-left: 4px" :title="exceptionText(row)">EAD 未取到值</span>
                 </td>
                 <td class="dim">{{ row.reference && row.reference.clause ? row.reference.clause : "—" }}</td>
+                <td><button type="button" class="btn sm" @click.stop="openRuleTrace(row)">查看规则</button></td>
               </tr>
             </tbody>
           </table>
           </div>
         </div>
       </div>
+
+      <RuleTraceDrawer
+        :open="traceOpen"
+        :title="traceRow ? traceRow.loanId + ' · 规则追溯' : '规则追溯'"
+        :trace="traceData"
+        :loading="traceLoading"
+        :error="traceError"
+        empty-text="该批次未保存规则明细"
+        @close="traceOpen = false"
+      />
 
       <Drawer :open="!!picked" :title="picked ? picked.loanId + ' · ' + (picked.name || '') : ''" wide @close="picked = null">
         <template v-if="picked">

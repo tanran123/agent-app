@@ -1,6 +1,6 @@
 <script setup>
 import { computed, ref } from "vue";
-import Drawer from "@/components/Drawer.vue";
+import RuleTraceDrawer from "@/components/RuleTraceDrawer.vue";
 
 // 已归档批次只读回看：所有内容都来自批次写入时固化的 measure_batch 与 measure_line.detail，
 // 这里不读取上传文件、不调用模型，也不重新计算任何权重、EAD 或 RWA。
@@ -467,7 +467,7 @@ const batchMeta = computed(() => {
                   <td class="mono">{{ (row.classification && (row.classification.ruleId || row.classification.ruleLabel)) || "—" }}</td>
                   <td><span class="tag" :class="statusTone(row.status)">{{ statusLabel(row.status) }}</span></td>
                   <td class="dim" style="max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap" :title="exceptionText(row)">{{ exceptionText(row) }}</td>
-                  <td><button type="button" class="btn sm" :disabled="!row.hasDetail" @click="openTrace(row)">查看</button></td>
+                  <td><button type="button" class="btn sm" :disabled="!row.hasDetail" @click="openTrace(row)">查看规则</button></td>
                 </tr>
               </tbody>
             </table>
@@ -506,7 +506,7 @@ const batchMeta = computed(() => {
                   <td class="mono">{{ (row.weight && (row.weight.ruleId || row.weight.ruleLabel)) || "—" }}</td>
                   <td><span class="tag" :class="statusTone(row.status)">{{ statusLabel(row.status) }}</span></td>
                   <td class="dim" style="max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap" :title="exceptionText(row)">{{ exceptionText(row) }}</td>
-                  <td><button type="button" class="btn sm" :disabled="!row.hasDetail" @click="openTrace(row)">查看</button></td>
+                  <td><button type="button" class="btn sm" :disabled="!row.hasDetail" @click="openTrace(row)">查看规则</button></td>
                 </tr>
               </tbody>
             </table>
@@ -638,66 +638,13 @@ const batchMeta = computed(() => {
     </div>
   </div>
 
-  <Drawer :open="!!traceRow" wide :title="traceRow ? '债项 ' + traceRow.loanId + ' · 当时计算过程' : '当时计算过程'" @close="closeTrace">
-    <template v-if="traceRow">
-      <div class="grid c2" style="margin-bottom: 12px">
-        <div class="kpi"><div class="k-label">产品族</div><div class="k-value sm">{{ productLabel(traceRow.product) }}</div></div>
-        <div class="kpi"><div class="k-label">暴露类别</div><div class="k-value sm">{{ traceRow.exposureClass || "未分类" }}</div></div>
-        <div class="kpi"><div class="k-label">风险权重</div><div class="k-value sm">{{ traceRow.riskWeight == null ? "人工复核" : pct(traceRow.riskWeight) }}</div></div>
-        <div class="kpi"><div class="k-label">状态</div><div class="k-value sm">{{ statusLabel(traceRow.status) }}</div></div>
-      </div>
-      <p v-if="traceRow.exceptions.length" class="notice warn">
-        <span class="ni">!</span><div>{{ exceptionText(traceRow) }}</div>
-      </p>
-      <h4>暴露分类命中</h4>
-      <pre v-if="traceRow.classification" class="codeblock">{{ JSON.stringify(traceRow.classification, null, 2) }}</pre>
-      <p v-else class="hint">该批次未保存分类过程。</p>
-      <h4>风险权重命中</h4>
-      <pre v-if="traceRow.weight" class="codeblock">{{ JSON.stringify(traceRow.weight, null, 2) }}</pre>
-      <p v-else class="hint">该批次未保存风险权重过程。</p>
-      <h4>字段值</h4>
-      <pre v-if="traceRow.facts" class="codeblock">{{ JSON.stringify(traceRow.facts, null, 2) }}</pre>
-      <p v-else class="hint">该批次未保存规则输入字段。</p>
-      <h4>EAD 计算步骤</h4>
-      <div v-if="traceRow.eadSteps.length" class="table-wrap">
-        <table class="tbl compact">
-          <thead><tr><th class="num">#</th><th>项目</th><th class="num">数值</th><th>显示</th></tr></thead>
-          <tbody>
-            <tr v-for="item in traceRow.eadSteps" :key="item.n">
-              <td class="num">{{ item.n }}</td>
-              <td class="mono">{{ item.label }}</td>
-              <td class="num">{{ item.value == null ? "—" : money(item.value) }}</td>
-              <td>{{ item.display == null ? "—" : item.display }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-      <p v-else class="hint">该批次未保存 EAD 计算步骤。</p>
-      <h4>RWA 计算步骤</h4>
-      <div v-if="traceRow.rwaSteps.length" class="table-wrap">
-        <table class="tbl compact">
-          <thead><tr><th class="num">#</th><th>项目</th><th class="num">数值</th><th>显示</th></tr></thead>
-          <tbody>
-            <tr v-for="item in traceRow.rwaSteps" :key="item.n">
-              <td class="num">{{ item.n }}</td>
-              <td class="mono">{{ item.label }}</td>
-              <td class="num">{{ item.value == null ? "—" : money(item.value) }}</td>
-              <td>{{ item.display == null ? "—" : item.display }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-      <p v-else class="hint">该批次未保存 RWA 计算步骤；未拆分时 RWA 按 EAD × 风险权重计算。</p>
-      <h4>信用风险缓释</h4>
-      <pre v-if="traceRow.crm" class="codeblock">{{ JSON.stringify(traceRow.crm, null, 2) }}</pre>
-      <p v-else class="hint">该批次未保存信用风险缓释结果。</p>
-      <h4>原始定位</h4>
-      <p class="hint">
-        <template v-if="traceRow.source">Sheet {{ traceRow.source.sheet || "—" }} · 第 {{ traceRow.source.excelRow || "—" }} 行</template>
-        <template v-else>该批次未保存原始行号。</template>
-      </p>
-    </template>
-  </Drawer>
+  <RuleTraceDrawer
+    :open="!!traceRow"
+    :title="traceRow ? '债项 ' + traceRow.loanId + ' · 规则追溯' : '规则追溯'"
+    :trace="traceRow"
+    empty-text="这一笔没有保存规则明细"
+    @close="closeTrace"
+  />
 </template>
 
 <style scoped>

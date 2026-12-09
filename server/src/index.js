@@ -4,7 +4,7 @@ import cors from "@koa/cors";
 import bodyParser from "koa-bodyparser";
 import { Readable } from "node:stream";
 import { query, warmPool } from "./db.js";
-import { annotatedUpload, applyMeasureChoices, auditWorkbook, classifyUpload, detectMeasureProducts, mapMeasureFields, measureDemo, measureProductCatalog, measureTemplateDownload, readClassifyTrace, readMeasureImportBatch, readMeasureRun, readUploadedWorkbook, saveMeasureRun, uploadOwner, weightUpload } from "./measure.js";
+import { annotatedUpload, applyMeasureChoices, auditWorkbook, classifyUpload, detectMeasureProducts, mapMeasureFields, measureDemo, measureProductCatalog, measureTemplateDownload, readClassifyTrace, readMeasureImportBatch, readMeasureLineTrace, readMeasureRun, readUploadedWorkbook, saveMeasureRun, uploadOwner, weightUpload } from "./measure.js";
 import { paperView, uploadSamples } from "./paper.js";
 import {
   archiveSubtask, createRwaTask, createSubtask, deleteRwaTask, deleteSubtask, getRwaTask,
@@ -1538,6 +1538,17 @@ router.get("/batches/:id/lines", async (ctx) => {
     createdAt: batchRow.created_at || ""
   };
   ctx.body = rows.map((row) => ({ ...meta, ...row, ead: Number(row.ead), rwa: Number(row.rwa), detail: json(row.detail) }));
+});
+
+router.get("/batches/:id/lines/:loanId/trace", async (ctx) => {
+  await assertSchema("measure");
+  const actor = await requireActor(ctx);
+  const batchRows = await query("SELECT id, institution, jurisdiction FROM measure_batch WHERE id = ?", [ctx.params.id]);
+  if (!batchRows[0]) ctx.throw(404, "没有这个计量批次");
+  assertOrg(actor, batchRows[0].institution, batchRows[0].jurisdiction);
+  const data = await readMeasureLineTrace(ctx.params.id, ctx.params.loanId);
+  if (!data) ctx.throw(404, "这个批次没有这一笔");
+  ctx.body = data;
 });
 
 router.post("/batches", async (ctx) => {
