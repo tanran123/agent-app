@@ -19,6 +19,14 @@ export const STATUS_META = {
   error: { label: "配置异常", className: "error" }
 };
 
+/** 字段配置状态：只看标准字段和字段映射是否配齐，不涉及审批流程。 */
+export const FIELD_STATUS_META = {
+  unconfigured: { label: "未配置", className: "draft" },
+  structural: { label: "有结构错误", className: "error" },
+  complete: { label: "已完成", className: "registered" },
+  incomplete: { label: "待完善", className: "configuring" }
+};
+
 export function familyMeta(family) {
   return FAMILY_META[family] || { name: family + " 产品", category: "其他产品", icon: "产", color: "#64748b", desc: "" };
 }
@@ -59,6 +67,40 @@ export function productStatus(body) {
   if (structuralIssues(body)) return "error";
   if (body.status === "APPROVED") return "registered";
   return "configuring";
+}
+
+/** 结构错误的可读明细，计数口径与 structuralIssues 保持一致。 */
+export function structuralIssueDetails(body) {
+  const issues = [];
+  const seen = new Set();
+  ((body && body.mappings) || []).forEach((item, index) => {
+    if (!item || !item.target_field) {
+      issues.push("第 " + (index + 1) + " 条映射缺目标字段");
+      return;
+    }
+    const constant = item.transform && item.transform.type === "constant";
+    if (!item.source_field && !constant) issues.push(item.target_field + " 缺源字段");
+    if (seen.has(item.target_field)) issues.push(item.target_field + " 目标字段重复");
+    seen.add(item.target_field);
+    const steps = (item.transform && item.transform.parameters && item.transform.parameters.steps) || [];
+    steps.forEach((step) => {
+      if (validateStep(step).length) issues.push(item.target_field + " 的转换步骤不完整");
+    });
+  });
+  return issues;
+}
+
+/**
+ * 字段配置状态。coverage 为必填字段覆盖（required / mapped），
+ * 与列表 Mapping 列使用同一份统计，避免两套口径。
+ */
+export function fieldConfigStatus(body, coverage) {
+  if (!uniqueSources(body).size) return "unconfigured";
+  if (structuralIssues(body)) return "structural";
+  const required = Number((coverage && coverage.required) || 0);
+  const mapped = Number((coverage && coverage.mapped) || 0);
+  if (required > 0 && mapped >= required) return "complete";
+  return "incomplete";
 }
 
 export function matchedRuleCount(doc, targets) {

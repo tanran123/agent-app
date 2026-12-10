@@ -9,9 +9,11 @@ import { buildExposureModel } from "@/utils/exposureModel";
 import AsyncView from "@/components/AsyncView.vue";
 import ProductWizard from "@/components/ProductWizard.vue";
 import JsonDocEditor from "@/components/JsonDocEditor.vue";
+import Drawer from "@/components/Drawer.vue";
 import { askConfirm } from "@/utils/confirm";
 import {
-  familyMeta, mappingTargetSet, matchedRuleCount, productStatus, STATUS_META, uniqueSources
+  familyMeta, fieldConfigStatus, FIELD_STATUS_META, mappingTargetSet, matchedRuleCount,
+  productStatus, STATUS_META, structuralIssueDetails, uniqueSources
 } from "@/utils/productCatalog";
 
 const { session, scopeVersion, currentVersion } = useContext();
@@ -26,6 +28,7 @@ const jsonMode = ref(false);
 const validation = ref(null);
 const savedBody = ref("");
 const wizard = ref(null);
+const detailIndex = ref(-1);
 const mappingBodies = ref({});
 const classRuleDoc = ref(null);
 const weightRuleDoc = ref(null);
@@ -123,31 +126,53 @@ function coverageOf(entry, body) {
       return def && (def.required === true || def.missing_policy === "fail");
     }));
     const targets = required.size ? required : scoped;
-    const mappedCount = [...targets].filter((name) => mappedTargets.has(name)).length;
+    const missing = [...targets].filter((name) => !mappedTargets.has(name));
     return {
       required: targets.size,
-      mapped: mappedCount,
-      pct: targets.size ? Math.round(mappedCount / targets.size * 100) : 0
+      mapped: targets.size - missing.length,
+      missing: missing,
+      pct: targets.size ? Math.round((targets.size - missing.length) / targets.size * 100) : 0
     };
   }
   const reported = (body && body.coverage) || {};
   if (reported.target_fields || reported.mapped_required) {
     const mapped = Number(reported.mapped_required || 0);
-    const missing = (reported.missing_required || []).length;
-    const required = mapped + missing || Number(reported.target_fields || 0);
-    return { required: required, mapped: mapped, pct: required ? Math.round(mapped / required * 100) : 0 };
+    const missingList = Array.isArray(reported.missing_required) ? reported.missing_required : [];
+    const required = mapped + missingList.length || Number(reported.target_fields || 0);
+    return {
+      required: required,
+      mapped: mapped,
+      missing: missingList.slice(),
+      pct: required ? Math.round(mapped / required * 100) : 0
+    };
   }
   const required = requiredTargetsOf(entry, body);
   const mapped = mappingTargetSet(body);
-  const mappedCount = Array.from(required).filter((target) => mapped.has(target)).length;
+  const missing = Array.from(required).filter((target) => !mapped.has(target));
   return {
     required: required.size,
-    mapped: mappedCount,
-    pct: required.size ? Math.round(mappedCount / required.size * 100) : 0
+    mapped: required.size - missing.length,
+    missing: missing,
+    pct: required.size ? Math.round((required.size - missing.length) / required.size * 100) : 0
   };
 }
 
-const STATUS_RANK = { registered: 0, configuring: 1, error: 2, draft: 3 };
+/** 按字段配置状态的固定顺序排序，同一状态内按名称，翻页和刷新后顺序不变。 */
+const FIELD_STATUS_RANK = { complete: 0, incomplete: 1, structural: 2, unconfigured: 3 };
+
+function fieldStatusHint(key, coverage, issues) {
+  if (key === "complete") return "必填字段全部已映射";
+  if (key === "incomplete") {
+    const missing = (coverage && coverage.missing) || [];
+    const shown = missing.slice(0, 4).join("、") || "—";
+    return "缺必填字段：" + shown + "（共 " + missing.length + " 项）";
+  }
+  if (key === "structural") {
+    const shown = (issues || []).slice(0, 3).join("；");
+    return "存在结构错误 " + (issues || []).length + " 处" + (shown ? "：" + shown : "");
+  }
+  return "还没有标准字段，先到产品配置工作台配置字段映射";
+}
 
 const productCards = computed(() => {
   const entries = (registry.value && registry.value.body && registry.value.body.product_mappings) || [];
@@ -156,8 +181,10 @@ const productCards = computed(() => {
     const body = mappingBodies.value[entry.data_mapping_ref];
     const sources = uniqueSources(body);
     const targets = mappingTargetSet(body);
-    const statusKey = productStatus(body);
+    const lifecycleKey = productStatus(body);
     const coverage = coverageOf(entry, body);
+    const fieldStatusKey = fieldConfigStatus(body, coverage);
+    const issueDetails = structuralIssueDetails(body);
     const mappingMeta = mappingMetaByName.value[entry.data_mapping_ref];
     return {
       index: index,
@@ -170,8 +197,14 @@ const productCards = computed(() => {
       color: meta.color,
       desc: entry.note || (body && body.title) || meta.desc,
       tags: entry.product_codes || [],
-      statusKey: statusKey,
-      status: STATUS_META[statusKey].label,
+      fieldStatusKey: fieldStatusKey,
+      fieldStatus: FIELD_STATUS_META[fieldStatusKey].label,
+      fieldStatusClass: FIELD_STATUS_META[fieldStatusKey].className,
+      fieldStatusHint: fieldStatusHint(fieldStatusKey, coverage, issueDetails),
+      structuralIssueList: issueDetails,
+      missingRequired: coverage.missing || [],
+      lifecycleKey: lifecycleKey,
+      lifecycleLabel: (STATUS_META[lifecycleKey] || STATUS_META.draft).label,
       fieldCount: sources.size,
       mappingCount: ((body && body.mappings) || []).length,
       mappedRequired: coverage.mapped,
@@ -192,6 +225,27 @@ const productCards = computed(() => {
   });
 });
 
+const detailCard = computed(() => {
+  if (detailIndex.value < 0) return null;
+  return productCards.value.find((card) => card.index === detailIndex.value) || null;
+});
+
+function openDetail(card) {
+  detailIndex.value = card.index;
+  cardMenu.value = -1;
+}
+
+function closeDetail() {
+  detailIndex.value = -1;
+}
+
+function openDetailWorkbench() {
+  if (!detailCard.value) return;
+  const card = detailCard.value;
+  closeDetail();
+  openWorkbench(card, "info");
+}
+
 /** 设计稿里「产品族」下拉直接按产品族过滤。 */
 const cardFamilies = computed(() => {
   const set = new Set();
@@ -209,7 +263,7 @@ const filteredCards = computed(() => {
   const text = cardSearch.value.trim().toLowerCase();
   const rows = productCards.value.filter((card) => {
     if (cardFamily.value && card.family !== cardFamily.value) return false;
-    if (cardStatus.value && card.statusKey !== cardStatus.value) return false;
+    if (cardStatus.value && card.fieldStatusKey !== cardStatus.value) return false;
     if (cardExposure.value && card.exposureType !== cardExposure.value) return false;
     if (cardMapping.value && card.mappingState !== cardMapping.value) return false;
     if (!text) return true;
@@ -217,7 +271,10 @@ const filteredCards = computed(() => {
   });
   return rows.sort((left, right) => {
     if (sortBy.value === "updated") return String(right.updatedAt || "").localeCompare(String(left.updatedAt || ""));
-    if (sortBy.value === "status") return (STATUS_RANK[left.statusKey] ?? 9) - (STATUS_RANK[right.statusKey] ?? 9);
+    if (sortBy.value === "status") {
+      const delta = (FIELD_STATUS_RANK[left.fieldStatusKey] ?? 9) - (FIELD_STATUS_RANK[right.fieldStatusKey] ?? 9);
+      if (delta) return delta;
+    }
     return left.name.localeCompare(right.name, "zh");
   });
 });
@@ -237,9 +294,10 @@ watch(pageCount, (value) => {
 
 const cardSummary = computed(() => ({
   total: productCards.value.length,
-  registered: productCards.value.filter((card) => card.statusKey === "registered").length,
-  configuring: productCards.value.filter((card) => card.statusKey === "configuring").length,
-  error: productCards.value.filter((card) => card.statusKey === "error").length,
+  complete: productCards.value.filter((card) => card.fieldStatusKey === "complete").length,
+  incomplete: productCards.value.filter((card) => card.fieldStatusKey === "incomplete").length,
+  structural: productCards.value.filter((card) => card.fieldStatusKey === "structural").length,
+  unconfigured: productCards.value.filter((card) => card.fieldStatusKey === "unconfigured").length,
   mappingAvg: productCards.value.length
     ? Math.round(productCards.value.reduce((sum, card) => sum + card.mappingPct, 0) / productCards.value.length)
     : 0
@@ -437,6 +495,67 @@ onBeforeRouteLeave(async () => {
     />
   </div>
 
+  <Drawer
+    :open="!!detailCard"
+    wide
+    :title="detailCard ? '产品详情 · ' + detailCard.name : '产品详情'"
+    @close="closeDetail"
+  >
+    <div v-if="detailCard" class="pd">
+      <div class="pd-head">
+        <div>
+          <h3>{{ detailCard.name }}</h3>
+          <p class="pd-sub mono">{{ detailCard.code }} · {{ detailCard.mappingName }} v{{ detailCard.mappingVersion }}</p>
+        </div>
+        <span class="spacer"></span>
+        <span class="tag">{{ detailCard.family }}</span>
+      </div>
+
+      <section class="pd-section">
+        <h4>字段配置状态</h4>
+        <p class="pd-state">
+          <span class="pr-status" :class="detailCard.fieldStatusClass">{{ detailCard.fieldStatus }}</span>
+          <span class="pd-hint">{{ detailCard.fieldStatusHint }}</span>
+        </p>
+        <div class="pd-metrics">
+          <div><b>{{ detailCard.fieldCount }}</b><span>标准字段</span></div>
+          <div><b>{{ detailCard.mappedRequired }}<small>/{{ detailCard.requiredCount }}</small></b><span>必填映射</span></div>
+          <div><b>{{ detailCard.mappingPct }}%</b><span>Mapping 覆盖</span></div>
+          <div><b>{{ detailCard.classRuleCount }} / {{ detailCard.weightRuleCount }}</b><span>分类 / 权重规则</span></div>
+        </div>
+      </section>
+
+      <section class="pd-section">
+        <h4>流程状态</h4>
+        <p class="pd-state">
+          <span class="pr-status" :class="detailCard.lifecycleKey">{{ detailCard.lifecycleLabel }}</span>
+          <span class="pd-hint">映射文档审批流程状态，与字段配置是否完整无关。</span>
+        </p>
+      </section>
+
+      <section class="pd-section">
+        <h4>产品组信息</h4>
+        <dl class="pd-grid">
+          <div><dt>产品族</dt><dd>{{ detailCard.family }}</dd></div>
+          <div><dt>产品编码</dt><dd class="mono">{{ detailCard.code }}</dd></div>
+          <div><dt>暴露类型</dt><dd>{{ detailCard.exposureType || "—" }}</dd></div>
+          <div><dt>映射配置</dt><dd class="mono">{{ detailCard.mappingName }} v{{ detailCard.mappingVersion }}</dd></div>
+          <div><dt>适用产品代码</dt><dd>{{ detailCard.tags.length }} 个</dd></div>
+          <div><dt>更新时间</dt><dd class="mono">{{ detailCard.updatedAt || "—" }}</dd></div>
+        </dl>
+        <p v-if="detailCard.desc" class="pd-note">{{ detailCard.desc }}</p>
+        <div v-if="detailCard.tags.length" class="pd-tags">
+          <span v-for="code in detailCard.tags" :key="code" class="tag mono">{{ code }}</span>
+        </div>
+      </section>
+    </div>
+    <template #footer>
+      <button type="button" class="btn" @click="closeDetail">关闭</button>
+      <span class="spacer"></span>
+      <button v-if="detailCard" type="button" class="btn primary" @click="openDetailWorkbench">打开配置工作台</button>
+    </template>
+  </Drawer>
+
   <p v-if="notice.text" class="notice" :class="notice.kind">{{ notice.text }}</p>
   <p v-if="readOnly" class="notice warn">当前版本已发布，产品配置只读；要修改请先到监管规则维护工作台撤回发布。</p>
 
@@ -444,7 +563,7 @@ onBeforeRouteLeave(async () => {
     <div>
       <h2>产品管理 <span class="pr-total">{{ filteredCards.length }} / {{ productCards.length }}</span></h2>
       <p class="pr-stats-line">
-        共 {{ productCards.length }} 个产品，已注册 {{ cardSummary.registered }}，配置中 {{ cardSummary.configuring }}，配置异常 {{ cardSummary.error }}，Mapping 平均完成率 {{ cardSummary.mappingAvg }}%
+        共 {{ productCards.length }} 个产品，已完成 {{ cardSummary.complete }}，待完善 {{ cardSummary.incomplete }}，有结构错误 {{ cardSummary.structural }}，未配置 {{ cardSummary.unconfigured }}，Mapping 平均完成率 {{ cardSummary.mappingAvg }}%
       </p>
     </div>
     <span class="spacer"></span>
@@ -486,12 +605,12 @@ onBeforeRouteLeave(async () => {
           <template v-else>
             <div class="pr-toolbar">
               <input v-model="cardSearch" class="pr-search" type="search" placeholder="搜索产品名称 / 编码 / 产品代码" />
-              <select v-model="cardStatus">
-                <option value="">全部状态</option>
-                <option value="draft">草稿</option>
-                <option value="configuring">配置中</option>
-                <option value="registered">已注册</option>
-                <option value="error">配置异常</option>
+              <select v-model="cardStatus" class="pr-status-filter">
+                <option value="">全部字段配置状态</option>
+                <option value="unconfigured">未配置</option>
+                <option value="structural">有结构错误</option>
+                <option value="complete">已完成</option>
+                <option value="incomplete">待完善</option>
               </select>
               <select v-if="exposureTypes.length" v-model="cardExposure">
                 <option value="">全部暴露类型</option>
@@ -510,7 +629,7 @@ onBeforeRouteLeave(async () => {
               <select v-model="sortBy">
                 <option value="name">按名称排序</option>
                 <option value="updated">按最近更新</option>
-                <option value="status">按配置状态</option>
+                <option value="status">按字段配置状态</option>
               </select>
               <button type="button" class="btn sm" @click="clearCardFilters">清空筛选</button>
               <span class="spacer"></span>
@@ -552,7 +671,7 @@ onBeforeRouteLeave(async () => {
                   <header class="pr-card-head">
                     <h3 :title="card.name">{{ card.name }}</h3>
                     <span class="pr-family-tag">{{ card.family }}</span>
-                    <span class="pr-status" :class="card.statusKey">{{ card.status }}</span>
+                    <span class="pr-status" :class="card.fieldStatusClass" :title="card.fieldStatusHint">{{ card.fieldStatus }}</span>
                     <div v-if="!readOnly" class="pr-more" @click.stop>
                       <button type="button" class="pr-more-btn" title="更多操作" @click.stop="toggleCardMenu(card.index)">⋯</button>
                       <div v-if="cardMenu === card.index" class="pr-menu">
@@ -578,7 +697,7 @@ onBeforeRouteLeave(async () => {
                   </div>
 
                   <footer class="pr-quick" @click.stop>
-                    <button type="button" @click.stop="openWorkbench(card, 'info')">产品组信息</button>
+                    <button type="button" @click.stop="openDetail(card)">详情</button>
                     <button type="button" @click.stop="openWorkbench(card, 'fields')">标准字段</button>
                     <button type="button" @click.stop="openWorkbench(card, 'exposure')">暴露类型</button>
                     <button type="button" @click.stop="openWorkbench(card, 'mapping')">字段映射<i>{{ card.mappingPct }}%</i></button>
@@ -591,7 +710,7 @@ onBeforeRouteLeave(async () => {
                 <table class="pr-table">
                   <thead>
                     <tr>
-                      <th>产品名称</th><th>产品编码</th><th>产品族</th><th>状态</th>
+                      <th>产品名称</th><th>产品编码</th><th>产品族</th><th>字段配置状态</th>
                       <th>标准字段</th><th>Mapping</th><th>规则</th><th>产品代码</th><th>更新时间</th><th>快捷入口</th>
                     </tr>
                   </thead>
@@ -608,13 +727,14 @@ onBeforeRouteLeave(async () => {
                       <td><b>{{ card.name }}</b></td>
                       <td class="mono">{{ card.code }}</td>
                       <td>{{ card.family }}</td>
-                      <td><span class="pr-status" :class="card.statusKey">{{ card.status }}</span></td>
+                      <td><span class="pr-status" :class="card.fieldStatusClass" :title="card.fieldStatusHint">{{ card.fieldStatus }}</span></td>
                       <td>{{ card.fieldCount }}</td>
                       <td>{{ card.mappedRequired }}/{{ card.requiredCount }}（{{ card.mappingPct }}%）</td>
                       <td>{{ card.classRuleCount }} / {{ card.weightRuleCount }}</td>
                       <td>{{ card.tags.length }}</td>
                       <td class="mono">{{ card.updatedAt || "—" }}</td>
                       <td class="pr-quickcell" @click.stop>
+                        <button type="button" @click.stop="openDetail(card)">详情</button>
                         <button type="button" @click.stop="openWorkbench(card, 'info')">信息</button>
                         <button type="button" @click.stop="openWorkbench(card, 'fields')">字段</button>
                         <button type="button" @click.stop="openWorkbench(card, 'exposure')">暴露</button>
@@ -641,3 +761,29 @@ onBeforeRouteLeave(async () => {
   </AsyncView>
 
 </template>
+
+<style scoped>
+.pr-toolbar select.pr-status-filter { width: 150px; max-width: 150px; }
+.pd { display: flex; flex-direction: column; gap: 18px; }
+.pd-head { display: flex; align-items: flex-start; gap: 12px; }
+.pd-head h3 { margin: 0 0 4px; font-size: 18px; }
+.pd-sub { margin: 0; color: #64748b; font-size: 12px; }
+.pd-section { border-top: 1px solid #e2e8f0; padding-top: 14px; }
+.pd-section h4 { margin: 0 0 10px; font-size: 13px; color: #334155; }
+.pd-state { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 12px; }
+.pd-hint { color: #64748b; font-size: 12px; }
+.pd-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.pd-metrics > div { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px solid #e2e8f0; border-radius: 8px; background: #f8fafc; }
+.pd-metrics b { font-size: 18px; color: #0f172a; }
+.pd-metrics b small { font-size: 12px; font-weight: 500; color: #64748b; }
+.pd-metrics span { font-size: 11.5px; color: #64748b; }
+.pd-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 18px; margin: 0; }
+.pd-grid dt { margin-bottom: 2px; color: #64748b; font-size: 11.5px; }
+.pd-grid dd { margin: 0; color: #0f172a; font-size: 13px; }
+.pd-note { margin: 14px 0 0; color: #475569; font-size: 12.5px; line-height: 1.6; }
+.pd-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+@media (max-width: 720px) {
+  .pd-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pd-grid { grid-template-columns: 1fr; }
+}
+</style>
