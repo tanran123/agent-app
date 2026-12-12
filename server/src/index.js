@@ -2211,7 +2211,10 @@ schemaHealth({ fresh: true })
   .catch((err) => console.warn("[schema-health] 检查失败：" + err.message));
 
 const port = Number(process.env.PORT || 8780);
-app.listen(port, "127.0.0.1", () => {
-  console.log("Koa listening on http://127.0.0.1:" + port);
+// 默认只监听本机；局域网访问需显式 HOST=0.0.0.0。当前账号靠 x-rwa-user 请求头，无签名会话，
+// 对外等于同网段可冒充管理员，只在受信任网络开启。
+const host = process.env.HOST || "127.0.0.1";
+app.listen(port, host, () => {
+  console.log("Koa listening on http://" + host + ":" + port);
   warmPool().catch(() => {});
 });

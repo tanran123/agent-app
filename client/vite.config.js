@@ -2,6 +2,9 @@ import { defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
 import { fileURLToPath, URL } from "node:url";
 
+// 默认只监听本机；局域网访问需显式 VITE_HOST=0.0.0.0（或 true）。
+const host = process.env.VITE_HOST === "true" ? true : process.env.VITE_HOST || "127.0.0.1";
+
 export default defineConfig({
   plugins: [vue()],
   resolve: {
@@ -10,7 +13,7 @@ export default defineConfig({
     }
   },
   server: {
-    host: "127.0.0.1",
+    host,
     port: Number(process.env.VITE_PORT) || 5173,
     fs: { allow: [".."] },
     proxy: {
