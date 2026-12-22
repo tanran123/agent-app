@@ -6,6 +6,8 @@ description: >-
 
 # 按结构说明写代码
 
+用户给出「页面详细说明」类 Markdown（审计项目配置、v7.5 分章、同类子页面说明）并要求生成库表、后端三层、前端时，改用 `skills/md-page-codegen/SKILL.md`。
+
 用户提出一个功能时，先读仓库根目录 `AGENTS.md`，再按它点名的说明写文件。
 
 1. 读 `AGENTS.md`、`README.md`、`CONTENT.md`，判断改 `client/`、`server/`、`agent/` 还是 `knowledge/`。

@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 登录 | 未登录跳转、必填校验 | `login.spec.js` |
 | 登录 | 真实登录 | `login.spec.js`（`QA_LOGIN_TESTS=1`） |
-| 导航 | `/` `/sample` `/tasks` `/system/users` 加载且无 `.notice.danger` | `navigation.spec.js` |
+| 导航 | `/` `/clients` `/projects` `/sample` `/tasks` `/system/users` 加载且无 `.notice.danger` | `navigation.spec.js` |
 
 E2E 前置：`global-setup.js` 调用 `assertStackOrThrow()`。栈不可达或连到 `kit` / `rwa` 正式库时整轮不执行。
 
@@ -16,7 +16,7 @@ E2E 前置：`global-setup.js` 调用 `assertStackOrThrow()`。栈不可达或�
 
 | 能力 | 文件 |
 | --- | --- |
-| `/health`、Flask `/health`、`/bootstrap`、`/items`、`/tasks` | `health.test.js` |
+| `/health`、Flask `/health`、`/bootstrap`、`/items`、`/tasks`、`/credit/overview` | `health.test.js` |
 | `PUT /items/:id` | `items-write.test.js`（`QA_DB_TESTS=1`） |
 
 ## 3. 单元（`tests/unit/`）

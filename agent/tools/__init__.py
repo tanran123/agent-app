@@ -2,7 +2,7 @@ from agent.core.pipeline.pipeline import pipeline_steps
 from agent.llm.session.turn import note_page_actions
 from agent.storage import CALCULATION, LATEST, store
 from agent.tools.local_rules import local_rules
-from agent.tools.steps import run_example
+from agent.tools.steps import parse_document, run_example
 from langchain_core.tools import tool
 
 
@@ -28,4 +28,4 @@ def page_actions(actions: list) -> str:
     return "已记下 " + str(count) + " 步，页面会在当前页执行。用白话收尾，不要在回答里再写 JSON。"
 
 
-tools = [pipeline_steps, run_example, recent_calculation, page_actions, local_rules]
+tools = [pipeline_steps, run_example, parse_document, recent_calculation, page_actions, local_rules]

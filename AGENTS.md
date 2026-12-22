@@ -8,12 +8,12 @@
 
 ## 协作
 
-结构约定在：根目录 `README.md`、`CONTENT.md`、`client/README.md`、`server/README.md`、`agent/README.md`、`knowledge/README.md`。先读说明，再打开要对齐的源文件，最后才改代码。说明里没有的目录不要新建。改了目录或清单，同时改对应的说明。
+结构约定在：根目录 `README.md`、`CONTENT.md`、`client/README.md`、`server/README.md`、`agent/README.md`、`knowledge/README.md`、`skills/README.md`。先读说明，再打开要对齐的源文件，最后才改代码。说明里没有的目录不要新建。改了目录或清单，同时改对应的说明。
 
 1. 读 `README.md`，判断功能属于前端、后端、计算智能体还是规则库。
 2. 只打开要改的那一层，并按其中的清单落文件。
 3. `agent/core/` 是纯 Python，禁止 import `agent.llm`；只有 `agent/llm/` 能调模型。
-4. 一层不够时顺序：库表、接口、前端 API、页面和菜单。计算步骤不走这四步，按 `agent/README.md` 单独加目录。
+4. 一层不够时顺序：库表、接口、前端 API、页面和菜单。计算步骤不走这四步，按 `agent/README.md` 单独加目录。页面说明 MD 要一次生成库表+后端三层+前端时，先读 `skills/md-page-codegen/SKILL.md`。
 5. 写每一处引用之前，打开被引用的文件，确认名字已经在里面。
 6. 做完后列出新建和修改的文件。拿不准的值不要写进代码。
 
@@ -24,7 +24,7 @@
 | 页面长什么样 | `client/src/view/sample/ItemsView.vue` |
 | 菜单和路由 | `client/src/utils/nav.js`、`client/src/router/index.js` |
 | 当前客户、机构、地区、版本 | `client/src/store/index.js` 的 `state`。页面用 `useContext().session` |
-| 接口路径 | `server/src/index.js` 已有的 `router.get` / `post` / `put`。前端 `client/src/api/*.js` 不要自己加 `/api` |
+| 接口路径 | `server/src/<模块>/controller/XxxController.js` 已有的 `router.get` / `post` / `put`。前端 `client/src/api/*.js` 不要自己加 `/api` |
 | 返回字段 | 同一个路由函数里的 `ctx.body` |
 | 表和列 | `sql/001_schema.sql` |
 | 加载和报错 | `client/src/components/AsyncView.vue`，属性只有 `load` |

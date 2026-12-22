@@ -94,6 +94,7 @@ function permissions(row) {
               <tr><th>角色</th><th>描述</th><th style="text-align: right">用户数</th><th style="text-align: right">菜单权限</th><th>状态</th><th style="width: 230px">操作</th></tr>
             </thead>
             <tbody>
+              <tr v-if="!data.length"><td colspan="6" class="dim">暂无角色。可用「＋ 新增角色」创建。</td></tr>
               <tr v-for="row in data" :key="row.id">
                 <td>
                   <strong>{{ row.name }}</strong>

@@ -30,6 +30,7 @@ from flask import Flask, jsonify, request
 
 from agent.llm.client import use_llm_config
 from agent.llm.graph import reply as agent_reply
+from agent.llm.parse_document import parse_document
 
 app = Flask(__name__, static_folder=None)
 
@@ -73,6 +74,24 @@ def agent_chat():
                 flag if isinstance(flag, bool) else None,
                 data.get("catalog") if isinstance(data.get("catalog"), dict) else None,
             )
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 500
+    return jsonify(result)
+
+
+@app.post("/api/agent/parse")
+def agent_parse():
+    data = request.get_json(silent=True) or {}
+    path = data.get("path") if isinstance(data.get("path"), str) else ""
+    if not path.strip():
+        return jsonify({"error": "没有文件路径"}), 400
+    fields = data.get("fields") if isinstance(data.get("fields"), list) else []
+    name = data.get("name") if isinstance(data.get("name"), str) else ""
+    try:
+        with use_llm_config(data.get("llm") if isinstance(data.get("llm"), dict) else None):
+            result = parse_document(path.strip(), fields, name)
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     except Exception as exc:

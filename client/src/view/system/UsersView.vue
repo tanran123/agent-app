@@ -166,6 +166,7 @@ function toggleOrg(id, all) {
               <tr><th>用户</th><th>角色</th><th>部门</th><th>授权机构</th><th>最近登录</th><th>状态</th><th style="width: 220px">操作</th></tr>
             </thead>
             <tbody>
+              <tr v-if="!data.users.length"><td colspan="7" class="dim">暂无账号。可用「＋ 新增用户」创建。</td></tr>
               <tr v-for="row in data.users" :key="row.id">
                 <td>
                   <strong>{{ row.name }}</strong>

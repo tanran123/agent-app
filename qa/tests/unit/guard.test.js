@@ -10,7 +10,7 @@ function koaIdentity(overrides = {}) {
     reachable: true,
     status: 200,
     ok: true,
-    data: { app: "koa", db: "app_qa", readOnly: 0, host: "qa-host", ...overrides }
+    data: { app: "koa", db: "credit_audit_qa", readOnly: 0, host: "qa-host", ...overrides }
   };
 }
 
@@ -38,19 +38,19 @@ function probe({ koa = koaIdentity(), flask = flaskIdentity(), anyReachable = tr
 
 test("守卫：合法 QA 身份通过", () => {
   const previous = process.env.QA_MYSQL_DATABASE;
-  process.env.QA_MYSQL_DATABASE = "app_qa";
+  process.env.QA_MYSQL_DATABASE = "credit_audit_qa";
   try {
     const details = assertStackIdentity(probe(), { requireWriteSafe: true });
-    assert.equal(details.koa.db, "app_qa");
+    assert.equal(details.koa.db, "credit_audit_qa");
   } finally {
     if (previous === undefined) delete process.env.QA_MYSQL_DATABASE;
     else process.env.QA_MYSQL_DATABASE = previous;
   }
 });
 
-test("守卫：Koa 连演示库 app 必须被拒绝", () => {
+test("守卫：Koa 连演示库 credit_audit 必须被拒绝", () => {
   assert.throws(
-    () => assertStackIdentity(probe({ koa: koaIdentity({ db: "app" }) }), { requireWriteSafe: false }),
+    () => assertStackIdentity(probe({ koa: koaIdentity({ db: "credit_audit" }) }), { requireWriteSafe: false }),
     (error) => error instanceof IsolationError && /禁止的库/.test(error.message)
   );
 });
@@ -95,7 +95,7 @@ test("守卫：Flask 运行目录不在 QA 根下时拒绝", () => {
 
 test("守卫：写路径要求库名与 QA_MYSQL_DATABASE 一致", () => {
   const previous = process.env.QA_MYSQL_DATABASE;
-  process.env.QA_MYSQL_DATABASE = "app_qa_other";
+  process.env.QA_MYSQL_DATABASE = "credit_audit_qa_other";
   try {
     assert.throws(
       () => assertStackIdentity(probe(), { requireWriteSafe: true }),

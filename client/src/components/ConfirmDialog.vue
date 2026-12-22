@@ -25,21 +25,22 @@ watch(() => confirmState.open, (open) => {
 
 <template>
   <Teleport to="body">
-    <div v-if="confirmState.open" class="modal-backdrop front" @click.self="settleConfirm(false)">
-      <div ref="box" class="modal-dialog confirm" role="dialog" aria-modal="true" tabindex="-1">
-        <div class="modal-head">
+    <div v-if="confirmState.open" class="veil front" @click.self="settleConfirm(false)">
+      <div ref="box" class="sheet confirm" role="dialog" aria-modal="true" tabindex="-1" @click.stop>
+        <div class="drawer-head">
           <div>
             <h3>{{ confirmState.title }}</h3>
-            <p v-if="confirmState.detail">{{ confirmState.detail }}</p>
+            <p v-if="confirmState.detail" class="hs-muted">{{ confirmState.detail }}</p>
           </div>
-          <button type="button" class="modal-close" aria-label="关闭" @click="settleConfirm(false)">×</button>
+          <div class="spacer"></div>
+          <button type="button" class="modal-close" @click="settleConfirm(false)">关闭 ×</button>
         </div>
-        <div class="modal-body">
-          <p class="lead">{{ confirmState.message }}</p>
+        <div class="drawer-body">
+          <p>{{ confirmState.message }}</p>
         </div>
-        <div class="modal-foot">
-          <button type="button" class="btn" @click="settleConfirm(false)">{{ confirmState.cancelText }}</button>
-          <button type="button" class="btn" :class="confirmState.danger ? 'danger' : 'btn-primary'" @click="settleConfirm(true)">{{ confirmState.confirmText }}</button>
+        <div class="drawer-foot">
+          <button type="button" class="hs-btn" @click="settleConfirm(false)">{{ confirmState.cancelText }}</button>
+          <button type="button" class="hs-btn" :class="confirmState.danger ? 'danger' : 'navy'" @click="settleConfirm(true)">{{ confirmState.confirmText }}</button>
         </div>
       </div>
     </div>

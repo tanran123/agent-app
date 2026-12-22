@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-写代码前先读 `AGENTS.md`。冲突时以它为准。加领域前读 `CONTENT.md`。
+写代码前先读 `AGENTS.md`。冲突时以它为准。加领域前读 `CONTENT.md`。页面说明类 md 要生成库表和后端三层时读 `skills/md-page-codegen/SKILL.md`。
 
 - 只写本轮打开过的名字。缺了就停下来写出缺的名字。
 - 分层：页面 → `client/README.md`；接口/库表 → `server/README.md`（列名以 `sql/001_schema.sql` 为准）；计算 → `agent/README.md`；规则包 → `knowledge/README.md`。
@@ -61,4 +61,4 @@ cd qa && npm test                                                        # 壳�
 - 页面按钮 → `POST /api/...` → Vite 代理 → Koa → MySQL。
 - 右下角 AI → `POST /api/agent/chat` → Koa **原样转发**到 `http://127.0.0.1:8766` → Flask 调 `agent.llm.graph.reply`。Koa 侧不实现智能体。
 
-登录：`admin` / `kit2026`。库名 `app`。库地址、模型密钥、知识库都写在仓库根 `.env`；`server/.env` 只留端口。不要提交。
+登录：`admin` / `kit2026`。库名 `credit_audit`。库地址、模型密钥、知识库都写在仓库根 `.env`；`server/.env` 只留端口。不要提交。

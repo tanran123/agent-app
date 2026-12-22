@@ -61,3 +61,11 @@ test("任务接口返回数组", async (t) => {
   assert.equal(result.status, 200);
   assert.ok(Array.isArray(result.data));
 });
+
+test("审计总览返回项目任务借据", async (t) => {
+  if (!(await requireStack(t))) return;
+  const result = await json(env.apiBase + "/credit/overview");
+  assert.equal(result.status, 200);
+  assert.ok(Array.isArray(result.data.projects));
+  assert.ok(result.data.projects.some((item) => item.id === "PRJ-2026-HB"));
+});

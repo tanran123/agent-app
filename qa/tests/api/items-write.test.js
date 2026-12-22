@@ -17,7 +17,7 @@ async function json(url, options = {}) {
 
 test("PUT /items/:id 改名称并写回", async (t) => {
   if (process.env.QA_DB_TESTS !== "1") {
-    t.skip("设置 QA_DB_TESTS=1 后在 app_qa 执行写路径");
+    t.skip("设置 QA_DB_TESTS=1 后在 credit_audit_qa 执行写路径");
     return;
   }
   const ready = await gate({ requireWriteSafe: true });

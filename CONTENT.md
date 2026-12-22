@@ -6,9 +6,9 @@
 
 | 文件 | 必填 | 说明 |
 | --- | --- | --- |
-| `.env` | `MYSQL_HOST` / `MYSQL_DATABASE` / `MYSQL_PASSWORD` | 库地址和账号。演示库名 `app`。对话另填 `MODEL_API_KEY`；`MODEL_NAME`、`MODEL_PROVIDER` / `MODEL_BASE_URL` 可选。登录后「大模型配置」优先于模型这几项。外部知识库用 `WEKNORA_BASE_URL`、`WEKNORA_API_KEY`（没有就不填） |
+| `.env` | `MYSQL_HOST` / `MYSQL_DATABASE` / `MYSQL_PASSWORD` | 库地址和账号。演示库名 `credit_audit`。对话另填 `MODEL_API_KEY`；`MODEL_NAME`、`MODEL_PROVIDER` / `MODEL_BASE_URL` 可选。登录后「大模型配置」优先于模型这几项。外部知识库用 `WEKNORA_BASE_URL`、`WEKNORA_API_KEY`（没有就不填） |
 | `server/.env` | 否 | 只留 `PORT=8780`、`AGENT_URL=http://127.0.0.1:8766`。不要把库地址写在这里 |
-| `qa/.env.qa` | 跑 QA 才需要 | 库名必须是 `app_qa`，端口 5174/8781/8767。QA 进程里的 `MYSQL_*` 由脚本从这份改写，不会用演示库 |
+| `qa/.env.qa` | 跑 QA 才需要 | 库名必须是 `credit_audit_qa`，端口 5174/8781/8767。QA 进程里的 `MYSQL_*` 由脚本从这份改写，不会用演示库 |
 
 不要把这三份提交到 Git。
 
@@ -16,8 +16,8 @@
 
 | 内容 | 现在是什么 | 换成领域时 |
 | --- | --- | --- |
-| 库 `app` | `sql/001_schema.sql` | 新表先改这个文件，列名以下划线为准 |
-| 种子 | `sql/002_seed.sql`：辖区 `DEMO`、机构 `demo-org`、示例记录 `item-1`、管理员 | 换成真实辖区/机构/账号；密码只存 SHA-256 |
+| 库 `credit_audit` | `sql/001_schema.sql` | 新表先改这个文件，列名以下划线为准 |
+| 种子 | `sql/002_seed.sql`：辖区 `DEMO`、机构 `demo-org`、示例记录 `item-1`、管理员，以及审计客户 `AC-001` 华商商业银行、项目 `PRJ-2026-HB`、任务 `TASK-2026-Q3`、借据 `JJ-2026-WC01`、34 条审计信息项、16 条分类规则、8 个信贷产品 | 换成真实辖区/机构/账号；密码只存 SHA-256 |
 | 示例文件 | `samples/demo.txt` | 领域计算用的样例输入 |
 | 本地规则 | `knowledge/local/示例规则.md`、`示例参数.json` | 换成领域条款和键 |
 | 外部知识库 | `knowledge/weknora/weknora.py` | 在同目录补请求；密钥仍用根 `.env` 的 `WEKNORA_*` |
@@ -27,10 +27,12 @@
 
 ## 3. 加一个领域页面（配置/主数据）
 
+用户丢来「某页面及子页面详细说明」类 md 时，按 `skills/md-page-codegen/SKILL.md`：库表 → Dao → Service → Controller → `client/src/api` → 页面和菜单。后端三层是 Controller / Service / Dao，按模块放在 `server/src/<模块>/`，不要按 `md/架构(1).md` 再建 Application。信贷接口入参与返回见 `server/API.md`。资料解析（异步调模型、字段与落库）见 `server/PARSE.md`，不要在 Koa 或前端另写抽取。
+
 按这个顺序，一层只改一层：
 
 1. `sql/001_schema.sql` 加表
-2. `server/src/index.js` 加 `router.get` / `put`，在路由函数里把列名转成驼峰
+2. 对上已有模块则改 `server/src/<模块>/dao/XxxDao.js`、`service/XxxService.js`、`controller/XxxController.js`；对不上才新建模块目录
 3. `client/src/api/*.js` 路径和后端相同，不要自己加 `/api`
 4. `client/src/view/...` 页面：照 `client/src/view/sample/ItemsView.vue`（`AsyncView`、`panel`、`tbl`、`useAgentForm`）
 5. `client/src/utils/nav.js` 和 `client/src/router/index.js` 路径必须一致

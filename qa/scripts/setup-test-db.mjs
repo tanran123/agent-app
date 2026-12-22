@@ -4,9 +4,9 @@ import mysql from "mysql2/promise";
 import "../fixtures/env.js";
 
 const database = process.env.QA_MYSQL_DATABASE || "";
-const safe = /(^|_)(qa|test|ci)($|_)/i.test(database) && !["app", "kit", "rwa", "mysql"].includes(database.toLowerCase());
+const safe = /(^|_)(qa|test|ci)($|_)/i.test(database) && !["app", "credit_audit", "kit", "rwa", "mysql"].includes(database.toLowerCase());
 if (!safe) {
-  console.error("拒绝执行：QA_MYSQL_DATABASE 必须是独立的 *qa*/*test*/*ci* 库，且不能是 app 或 rwa（当前：" + (database || "未设置") + "）");
+  console.error("拒绝执行：QA_MYSQL_DATABASE 必须是独立的 *qa*/*test*/*ci* 库，且不能是 credit_audit 或 rwa（当前：" + (database || "未设置") + "）");
   process.exit(2);
 }
 if (process.env.QA_DB_SETUP_CONFIRM !== "YES") {
@@ -27,9 +27,9 @@ const seed = fs.readFileSync(path.join(root, "sql", "002_seed.sql"), "utf8");
 
 function rewrite(text) {
   return text
-    .replace(/CREATE\s+DATABASE\s+IF\s+NOT\s+EXISTS\s+`?app`?[^;]*;/gi, "")
-    .replace(/CREATE\s+DATABASE\s+`?app`?[^;]*;/gi, "")
-    .replace(/\bUSE\s+`?app`?/gi, "USE `" + database + "`");
+    .replace(/CREATE\s+DATABASE\s+IF\s+NOT\s+EXISTS\s+`?credit_audit`?[^;]*;/gi, "")
+    .replace(/CREATE\s+DATABASE\s+`?credit_audit`?[^;]*;/gi, "")
+    .replace(/\bUSE\s+`?credit_audit`?/gi, "USE `" + database + "`");
 }
 
 const connection = await mysql.createConnection({

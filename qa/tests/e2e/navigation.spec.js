@@ -3,7 +3,9 @@ import { installAuth } from "../../fixtures/auth.js";
 import { env } from "../../fixtures/env.js";
 
 const pages = [
-  { path: "/", title: "框架总览", anchor: "这是框架预览" },
+  { path: "/", title: "工作台", anchor: "审计项目" },
+  { path: "/clients", title: "审计客户", anchor: "江苏银行" },
+  { path: "/projects", title: "审计项目", anchor: "江苏银行财务审计项目" },
   { path: "/sample", title: "示例记录", anchor: "item-1" },
   { path: "/tasks", title: "任务工作台", anchor: "任务" },
   { path: "/system/users", title: "用户管理", anchor: "admin" }
@@ -25,7 +27,7 @@ test.describe("框架页面只读导航", () => {
         await expect(page.locator("main")).toContainText(item.anchor);
       }
       if (item.path === "/") {
-        await expect(page.locator("main")).toContainText(env.jurisdiction === "DEMO" ? "框架" : env.jurisdiction);
+        await expect(page.locator("main")).toContainText("工作台");
       }
     });
   }

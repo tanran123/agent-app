@@ -1,0 +1,151 @@
+/* 信审智核 · 静态原型设计 Token
+   来源：client/src/assets/css/base.css + brand-deloitte.css + audit-ui.css（品牌层覆盖后的最终视觉） */
+:root {
+  /* 品牌 */
+  --dl-green: #86bc25;
+  --dl-green-dark: #557a00;
+  --dl-green-hover: #466600;
+  --dl-green-ink: #4e7300;
+  --dl-green-soft: #f1f8e4;
+  --dl-green-mid: #6f9b1f;
+
+  /* 文字 */
+  --ink: #1a1a1a;
+  --ink-2: #333333;
+  --ink-3: #666666;
+  --ink-4: #8a8a8a;
+  --muted: #666666;
+
+  /* 背景与线 */
+  --bg: #f4f4f4;
+  --panel: #ffffff;
+  --panel-2: #f8fafc;
+  --line: #d9d9d9;
+  --line-2: #ececec;
+  --line-3: #f0f0f0;
+  --side-bg: #0b0b0b;
+  --side-ink: #cfcfcf;
+  --side-ink-2: #a6a6a6;
+  --side-active: #3f5c00;
+  --side-hover: #1a1a1a;
+
+  /* 语义色 */
+  --ok: #4e7300;
+  --ok-soft: #f1f8e4;
+  --ok-line: #cfe4a2;
+  --warn: #8a5a00;
+  --warn-soft: #fff6e5;
+  --warn-line: #f0dcb8;
+  --danger: #a11a2c;
+  --danger-soft: #fdecee;
+  --danger-line: #f0c2c8;
+  --info: #1d4e89;
+  --info-soft: #e8f1fb;
+  --info-line: #cbe3ec;
+  --muted-soft: #f1f5f9;
+
+  /* 导航（侧栏，对齐 client/src/assets/css/side-nav-context.css） */
+  --nav-width: 256px;
+  --nav-bg: #0b0b0b;
+  --nav-ink: #c5cbd5;
+  --nav-ink-sub: #98a2b1;
+  --nav-ink-muted: #8a94a6;
+  --nav-hover: rgba(255, 255, 255, .055);
+  --nav-active-bg: rgba(134, 188, 37, .14);
+  --nav-active-bg-hover: rgba(134, 188, 37, .2);
+  --nav-active-trail-bg: rgba(134, 188, 37, .06);
+  --nav-sub-active-bg: rgba(134, 188, 37, .13);
+  --nav-line: rgba(255, 255, 255, .1);
+  --nav-item-h: 42px;
+  --nav-sub-item-h: 30px;
+  --nav-radius: 8px;
+  --nav-sub-radius: 6px;
+  --nav-sub-indent: 24px;
+  --nav-context-radius: 10px;
+  --nav-user-radius: 12px;
+
+  /* 布局 */
+  --side-w: 256px;
+  --topbar-h: 56px;
+  --content-pad-x: 32px;
+  --content-pad-y: 24px;
+  --content-max: 1440px;
+
+  /* 圆角 */
+  --r-panel: 4px;
+  --r-btn: 4px;
+  --r-input: 2px;
+  --r-tag: 2px;
+  --r-overlay: 16px;
+  --r-pill: 999px;
+
+  /* 阴影 */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, .04);
+  --shadow-md: 0 8px 24px rgba(15, 23, 42, .12);
+  --shadow-lg: 0 24px 64px rgba(15, 23, 42, .22);
+  --mask: rgba(15, 23, 42, .45);
+
+  /* 表面与线条（配置中心/公共组件统一，2.3） */
+  --surface-subtle: #fafafa;
+  --surface-head: #f2f2f2;
+  --surface-hover: #f7fbf0;
+  --surface-selected: var(--dl-green-soft);
+  --line-input: #c9c9c9;
+  --overlay-body: #f6f8fa;
+  --overlay-head-from: #f4f9ea;
+  --overlay-foot: #fbfcfd;
+  --focus-ring: rgba(134, 188, 37, .18);
+
+  /* 字号阶梯（2.2：26 / 20 / 15 / 13 / 12 / 11 + 数字 21） */
+  --fs-page: 26px;
+  --fs-page-compact: 20px;
+  --fs-section: 15px;
+  --fs-body: 13px;
+  --fs-small: 12px;
+  --fs-meta: 11px;
+  --fs-code: 11px;
+  --fs-stat: 21px;
+
+  /* 控件与行高（2.4 中等偏紧凑） */
+  --h-control: 34px;
+  --h-btn: 36px;
+  --h-btn-sm: 28px;
+  --h-btn-xs: 24px;
+  --h-tab-l1: 44px;
+  --h-tab-l2: 40px;
+  --h-tab-l3: 40px;
+  --h-row: 44px;
+  --h-row-compact: 40px;
+  --h-list-row: 48px;
+  --h-statusbar: 44px;
+
+  /* 间距 */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+
+  /* 字体 */
+  --font: "Open Sans", "Helvetica Neue", Arial, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --mono: "SF Mono", "Menlo", "Consolas", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", monospace;
+
+  /* 层级 */
+  --z-topbar: 25;
+  --z-nav: 30;
+  --z-drawer: 900;
+  --z-modal: 950;
+  --z-toast: 1200;
+
+  /* 兼容 audit-ui 变量名 */
+  --text: var(--ink);
+  --border: var(--line);
+  --accent: var(--dl-green-dark);
+  --accent-soft: var(--dl-green-soft);
+  --brand: var(--dl-green-dark);
+  --brand-2: var(--dl-green-dark);
+  --brand-soft: var(--dl-green-soft);
+  --radius: 4px;
+}

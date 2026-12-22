@@ -9,6 +9,10 @@ const props = defineProps({
   full: { type: Boolean, default: false },
   flush: { type: Boolean, default: false },
   headless: { type: Boolean, default: false },
+  center: { type: Boolean, default: true },
+  side: { type: Boolean, default: false },
+  pick: { type: Boolean, default: false },
+  product: { type: Boolean, default: false },
   to: { type: [String, Object], default: "body" }
 });
 const emit = defineEmits(["close"]);
@@ -40,19 +44,26 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport :to="to">
-    <div v-if="open" class="drawer-mask" :class="{ open: shown }" @click="emit('close')"></div>
-    <aside v-if="open" class="drawer" :class="{ wide, full, flush, open: shown }" role="dialog" aria-modal="true">
-      <div v-if="!headless" class="drawer-head">
-        <h3>{{ title }}</h3>
-        <div class="spacer"></div>
-        <button type="button" class="modal-close" aria-label="关闭" @click="emit('close')">×</button>
-      </div>
-      <div class="drawer-body">
-        <slot />
-      </div>
-      <div v-if="$slots.footer" class="drawer-foot">
-        <slot name="footer" />
-      </div>
-    </aside>
+    <div v-if="open" class="veil" :class="{ open: shown, side: side && !center }" @click="emit('close')">
+      <aside
+        class="sheet"
+        :class="{ drawer: side && !center, wide, full, flush, pick, product: product && side && !center, open: shown }"
+        role="dialog"
+        aria-modal="true"
+        @click.stop
+      >
+        <div v-if="!headless" class="drawer-head">
+          <h3>{{ title }}</h3>
+          <div class="spacer"></div>
+          <button type="button" class="modal-close" @click="emit('close')">关闭 ×</button>
+        </div>
+        <div class="drawer-body">
+          <slot />
+        </div>
+        <div v-if="$slots.footer" class="drawer-foot">
+          <slot name="footer" />
+        </div>
+      </aside>
+    </div>
   </Teleport>
 </template>

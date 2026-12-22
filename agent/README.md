@@ -12,7 +12,9 @@
 
 对话技能只在 `llm/skills/`，名单在 `llm/skills/__init__.py` 的 `DIALOGUE`。当前三份：`calculation-order`、`page-actions`、`local-rules`。`local-rules` 是读 `knowledge/local/` 的对照示例。模型用 `read_file` 读 `/skills/**`。领域技能照 `local-rules` 的 `SKILL.md` 另开目录，并登记进 `DIALOGUE`。
 
-计算工具在 `agent/tools/`：`pipeline_steps`、`run_example`、`recent_calculation`、`page_actions`、`local_rules`。`run_example` 在 `chat.py` 的 `interrupt_on` 里，页面确认后才执行。`local_rules` 只读文件，不用确认。
+计算工具在 `agent/tools/`：`pipeline_steps`、`run_example`、`parse_document`、`recent_calculation`、`page_actions`、`local_rules`。`run_example` 和 `parse_document` 在 `chat.py` 的 `interrupt_on` 里，页面确认后才执行。`local_rules` 只读文件，不用确认。
+
+资料解析不进 `ENABLED`。对接说明（字段名单、表、异步、页面轮询）见 `server/PARSE.md`。实现是 `llm/parse_document.py`；Koa `POST /credit/raw-files/:id/parse` 立刻返回「解析中」，后台转发 Flask `POST /api/agent/parse`。
 
 `registry.ENABLED` 决定哪些步骤真的会执行。当前是 `("example",)`。`steps/__init__.py` 的 `ORDER` 只用于展示，不能调换来代替 ENABLED。
 

@@ -36,3 +36,20 @@ def run_example(workbook: str) -> str:
 
     store.put(CALCULATION, LATEST, {"text": text})
     return text
+
+
+@tool
+def parse_document(workbook: str) -> str:
+    """用户给出已有 PDF、图片或文本路径并要求解析资料、抽取字段时调用。workbook 是已有文件路径。没有路径不要猜。调用后需用户确认才会开始。"""
+    path = Path(workbook).expanduser().resolve()
+    if not path.is_file():
+        return "找不到文件：" + str(path)
+    from agent.llm.parse_document import parse_document as run_parse
+
+    try:
+        done = run_parse(str(path), [], path.name)
+    except Exception as exc:
+        return str(exc)[-2000:]
+    dest = done.get("markdownPath") or ""
+    filled = [row for row in (done.get("fields") or []) if row.get("value") not in (None, "")]
+    return "正文写在 " + dest + "。抽出 " + str(len(filled)) + " 个有值字段。"

@@ -1,43 +1,76 @@
 <script setup>
 import { computed, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { NAV, menuPath } from "@/utils/nav";
+import { GLOBAL_NAV, PROJECT_TABS, TASK_GROUPS, navLevel, projectIdOf, projectTitle, taskIdOf, taskStepOf, taskTitle } from "@/utils/nav";
 import { auth, can, clearSession, refreshSession } from "@/utils/auth";
 import { fetchSession, logoutSession } from "@/api/admin";
+import { fetchAuditTask, fetchClients, fetchCreditOverview, fetchProducts, fetchProject, fetchProjectTasks } from "@/api/credit";
 import { useContext } from "@/composables/useContext";
 import AgentDock from "@/components/AgentDock.vue";
 import ConfirmDialog from "@/components/ConfirmDialog.vue";
 import { provideAgentForms } from "@/composables/useAgentForm";
 
-const ICONS = {
-  home: "M4 10.5 12 4l8 6.5V20a1 1 0 0 1-1 1h-5v-6H10v6H5a1 1 0 0 1-1-1z",
-  config: "M7 3.5h7l4 4V20a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1zM14 3.5V8h4.5",
-  run: "M8 6.5v11l9-5.5z",
-  system: "M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7zM12 3v2M12 19v2M4.2 7.5l1.7 1M18.1 15.5l1.7 1M4.2 16.5l1.7-1M18.1 8.5l1.7-1"
-};
-
 provideAgentForms();
 const route = useRoute();
 const router = useRouter();
-const open = ref("");
 const navShown = ref(false);
+const project = ref(null);
+const task = ref(null);
+const siblings = ref([]);
+const counts = ref({ clients: 0, projects: 0, products: 0 });
 const { session, loadBootstrap } = useContext();
 
-const activePath = computed(() => menuPath(route.path));
-const viewKey = computed(() => route.path + "|" + session.jurisdiction + "|" + session.versionId);
 const isLogin = computed(() => route.path === "/login");
 const user = computed(() => auth.user);
+const level = computed(() => navLevel(route.path));
+const projectId = computed(() => projectIdOf(route.path) || (task.value && task.value.projectId) || "");
+const taskId = computed(() => taskIdOf(route.path));
+const step = computed(() => taskStepOf(route.path) || "overview");
+const viewKey = computed(() => route.fullPath);
+const pageTitle = computed(() => {
+  if (level.value === "task") return taskTitle(step.value);
+  if (level.value === "project") return projectTitle(route.path);
+  return route.meta.title || "工作台";
+});
 
-const visibleNav = computed(() =>
-  NAV.map((group) => {
-    if (group.path) return can(group.id) ? group : null;
-    const items = (group.items || []).filter((item) => can(item.id));
-    return items.length ? { ...group, items } : null;
-  }).filter(Boolean)
-);
+const crumbs = computed(() => {
+  const items = [{ label: "全局工作台", path: "/" }];
+  if (level.value === "global") {
+    if (route.path !== "/") items.push({ label: pageTitle.value });
+    return items;
+  }
+  if (project.value) items.push({ label: project.value.bankName, path: "/clients/" + project.value.clientId });
+  if (project.value) items.push({ label: project.value.name, path: "/projects/" + project.value.id + "/overview" });
+  if (level.value === "task" && task.value) items.push({ label: task.value.name });
+  items.push({ label: pageTitle.value });
+  return items;
+});
 
-function moduleItems(group) {
-  return group.items || [];
+async function loadContext() {
+  project.value = null;
+  task.value = null;
+  siblings.value = [];
+  try {
+    const [overview, clients] = await Promise.all([fetchCreditOverview(), fetchClients()]);
+    counts.value = { clients: (clients || []).length, projects: (overview.projects || []).length, products: 0 };
+    if (taskId.value) {
+      task.value = await fetchAuditTask(taskId.value);
+      if (task.value && task.value.projectId) {
+        project.value = await fetchProject(task.value.projectId);
+        siblings.value = await fetchProjectTasks(task.value.projectId);
+      }
+    } else if (projectIdOf(route.path)) {
+      project.value = await fetchProject(projectIdOf(route.path));
+      siblings.value = await fetchProjectTasks(projectIdOf(route.path));
+    }
+    if (project.value) {
+      const products = await fetchProducts(project.value.id);
+      counts.value = { ...counts.value, products: (products || []).length };
+    }
+  } catch {
+    project.value = null;
+    task.value = null;
+  }
 }
 
 async function boot() {
@@ -55,18 +88,15 @@ async function boot() {
 }
 
 onMounted(boot);
+watch(() => route.fullPath, loadContext, { immediate: true });
 
-watch(activePath, (path) => {
-  const group = visibleNav.value.find((item) => moduleItems(item).some((child) => child.path === path));
-  if (group) open.value = group.id;
-}, { immediate: true });
-
-function go(path) {
+function go(path, query) {
   navShown.value = false;
-  router.push(path);
+  router.push(query ? { path, query } : path);
 }
-function toggle(id) {
-  open.value = open.value === id ? "" : id;
+
+function groupActive(group) {
+  return group.ids.includes(step.value);
 }
 
 async function logout() {
@@ -78,88 +108,105 @@ async function logout() {
   clearSession();
   router.push("/login");
 }
+
+function switchTask(id) {
+  go("/tasks/" + id + "/" + (step.value || "overview"));
+}
 </script>
 
 <template>
   <router-view v-if="isLogin" />
   <div v-else class="app-frame">
     <div v-if="navShown" class="side-mask" @click="navShown = false"></div>
-    <aside class="side-nav" :class="{ shown: navShown }">
-      <button type="button" class="side-brand" @click="go('/')">
-        <span class="brand-mark dl-wordmark">Deloitte<span>.</span></span>
-        <span class="brand-text">
-          <strong>计量工作台框架</strong>
-        </span>
+    <aside class="side-nav sn-shell" :class="{ shown: navShown }">
+      <button type="button" class="sn-brand" @click="go('/')">
+        <strong>信贷审计作业平台</strong>
+        <span>审计客户 · 项目配置 · 季度任务</span>
       </button>
-      <nav class="side-scroll" aria-label="页面">
-        <template v-for="group in visibleNav" :key="group.id">
-          <button
-            v-if="group.path"
-            type="button"
-            class="side-link"
-            :class="{ active: activePath === group.path }"
-            @click="go(group.path)"
-          >
-            <svg class="side-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path :d="ICONS[group.id]" /></svg>
-            {{ group.label }}
+      <nav class="sn-scroll" aria-label="页面">
+        <template v-if="level === 'global'">
+          <div class="sn-group-title">全局导航</div>
+          <button v-for="item in GLOBAL_NAV.filter((row) => can(row.id) || row.id === 'system')" :key="item.id" type="button" class="sn-item" :class="{ active: item.path === '/' ? route.path === '/' : route.path.indexOf(item.path) === 0 || (item.id === 'system' && route.path.indexOf('/system') === 0) }" @click="go(item.path)">
+            <span>{{ item.label }}</span>
+            <span v-if="item.id === 'clients'" class="sn-count">{{ counts.clients }}</span>
+            <span v-if="item.id === 'projects'" class="sn-count">{{ counts.projects }}</span>
           </button>
-          <div v-else class="side-group">
-            <button
-              type="button"
-              class="side-group-btn"
-              :class="{ 'has-active': moduleItems(group).some((item) => item.path === activePath) }"
-              @click="toggle(group.id)"
-            >
-              <svg class="side-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path :d="ICONS[group.id]" /></svg>
-              {{ group.label }}
-              <span class="side-caret">{{ open === group.id ? "▴" : "▾" }}</span>
+        </template>
+
+        <template v-else-if="level === 'project'">
+          <button type="button" class="sn-back" @click="go('/projects')">返回审计项目列表</button>
+          <div v-if="project" class="sn-context">
+            <div class="sn-context-kicker">审计项目工作台 · 统一配置中心</div>
+            <div class="sn-context-title">{{ project.name }}</div>
+            <div class="sn-context-sub">{{ project.bankName }}</div>
+          </div>
+          <button v-for="item in PROJECT_TABS.filter((row) => row.group === 'main')" :key="item.id" type="button" class="sn-item" :class="{ active: route.path === '/projects/' + projectId + '/' + item.path }" @click="go('/projects/' + projectId + '/' + item.path)">
+            <span>{{ item.label }}</span>
+            <span v-if="item.id === 'tasks'" class="sn-count">{{ siblings.length }}</span>
+          </button>
+          <div class="sn-config-title">项目配置</div>
+          <div class="sn-config">
+            <button v-for="item in PROJECT_TABS.filter((row) => row.group === 'config')" :key="item.id" type="button" class="sn-item" :class="{ active: route.path.indexOf('/' + item.path) >= 0 }" @click="go('/projects/' + projectId + '/' + item.path, item.id === 'config_library' ? { section: 'info_items' } : undefined)">
+              <span>{{ item.label }}</span>
+              <span v-if="item.id === 'config_products'" class="sn-count">{{ counts.products }}</span>
             </button>
-            <div v-if="open === group.id" class="side-sub">
-              <button
-                v-for="item in group.items"
-                :key="item.path"
-                type="button"
-                :class="{ active: activePath === item.path }"
-                @click="go(item.path)"
-              >{{ item.label }}</button>
-            </div>
           </div>
         </template>
+
+        <template v-else>
+          <button type="button" class="sn-back" @click="go(projectId ? '/projects/' + projectId + '/tasks' : '/projects')">返回审计项目工作台</button>
+          <div v-if="task" class="sn-context">
+            <div class="sn-context-kicker">审计任务工作台 · 独立实施单元</div>
+            <div class="sn-context-title">{{ task.name }}</div>
+            <div class="sn-context-sub">基准日 {{ task.benchmarkDate }}</div>
+          </div>
+          <button v-for="group in TASK_GROUPS" :key="group.id" type="button" class="sn-item" :class="{ active: groupActive(group) }" @click="go('/tasks/' + taskId + '/' + group.path)">
+            <span>{{ group.label }}</span>
+          </button>
+        </template>
       </nav>
-      <div v-if="user" class="side-user">
-        <span class="side-avatar">{{ user.name.slice(0, 1) }}</span>
-        <div class="side-user-meta">
-          <strong>{{ user.name }}</strong>
-          <span>{{ user.roleName }}</span>
+      <div v-if="user" class="sn-user">
+        <div class="sn-user-kicker">当前角色与身份</div>
+        <div class="sn-user-card">
+          <span class="sn-avatar">{{ user.name.slice(0, 1) }}</span>
+          <div class="sn-user-meta">
+            <strong>{{ user.name }}</strong>
+            <span>{{ user.roleName }}</span>
+          </div>
+          <button type="button" class="sn-logout" @click="logout">退出</button>
         </div>
-        <button type="button" class="btn xs" @click="logout">退出</button>
       </div>
     </aside>
     <div class="app-main">
       <div v-if="user && !route.meta.full" class="top-bar">
         <button type="button" class="btn sm top-menu-toggle" @click="navShown = true">菜单</button>
-        <span class="spacer"></span>
-        <details class="top-user">
-          <summary>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="3.4"/><path d="M5.5 19.5c.7-3.2 3.3-5 6.5-5s5.8 1.8 6.5 5"/></svg>
-            <span>欢迎，{{ user.name }}</span>
-            <svg class="top-chev" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          </summary>
-          <div class="top-user-menu">
-            <div class="top-user-role">{{ user.roleName }}</div>
-            <button type="button" @click="logout">退出登录</button>
-          </div>
-        </details>
+        <nav class="crumbs" aria-label="面包屑">
+          <template v-for="(item, index) in crumbs" :key="index">
+            <span v-if="index" class="crumb-sep">/</span>
+            <button v-if="item.path && index < crumbs.length - 1" type="button" class="crumb-link" @click="go(item.path)">{{ item.label }}</button>
+            <span v-else-if="level === 'task' && item.label === (task && task.name)">
+              <select class="task-switch" :value="taskId" @change="switchTask($event.target.value)">
+                <option v-for="row in siblings" :key="row.id" :value="row.id">{{ row.name }}</option>
+              </select>
+            </span>
+            <span v-else class="crumb-current">{{ item.label }}</span>
+          </template>
+        </nav>
+        <div class="top-meta">
+          <template v-if="level === 'task' && task">
+            <span>数据基准日：<b>{{ task.benchmarkDate }}</b></span>
+            <span>|</span>
+            <span>规则版本：<b>{{ task.ruleVersion }}</b></span>
+          </template>
+          <template v-else-if="level === 'project' && project">
+            <span>项目状态：<b>{{ project.status }}</b></span>
+          </template>
+          <template v-else>
+            <span>审计客户 <b>{{ counts.clients }}</b> · 审计项目 <b>{{ counts.projects }}</b></span>
+          </template>
+        </div>
       </div>
       <main class="main-col">
-        <header v-if="!route.meta.hideHead" class="page-head">
-          <div>
-            <button type="button" class="btn menu-toggle" @click="navShown = true">菜单</button>
-            <div class="page-kicker">{{ route.meta.group }}</div>
-            <h1>{{ route.meta.title }}</h1>
-            <p v-if="route.meta.blurb">{{ route.meta.blurb }}</p>
-          </div>
-        </header>
         <AgentDock />
         <ConfirmDialog />
         <div id="auditBody">

@@ -6,7 +6,7 @@ import path from "node:path";
 import { env } from "./env.js";
 
 const SAFE_DB = /(^|_)(qa|test|ci)($|_)/i;
-const FORBIDDEN_DB = new Set(["app", "kit", "rwa", "mysql", "information_schema", "performance_schema", "sys"]);
+const FORBIDDEN_DB = new Set(["app", "credit_audit", "kit", "rwa", "mysql", "information_schema", "performance_schema", "sys"]);
 const PATH_KEYS = ["output", "runtime", "traces", "workbooks"];
 
 export class IsolationError extends Error {

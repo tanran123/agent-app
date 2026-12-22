@@ -54,7 +54,11 @@ def build_chat_agent(current=None):
             "run_example": {
                 "allowed_decisions": ["approve", "reject"],
                 "description": "计算前需要用户确认",
-            }
+            },
+            "parse_document": {
+                "allowed_decisions": ["approve", "reject"],
+                "description": "解析资料前需要用户确认",
+            },
         },
         checkpointer=checkpointer,
         store=store,
