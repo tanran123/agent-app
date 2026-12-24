@@ -130,4 +130,5 @@ SELECT CONCAT(id,'-Y25'), 'PRJ-2025-HB', at, actor, module, action, target, summ
 
 UPDATE task_config_snapshot SET payload_json = JSON_SET(payload_json, '$.products', JSON_ARRAY('PROD-WC-JN','PROD-FA-JN')) WHERE id='TASK-2026-JN-Q3-T-V1';
 UPDATE task_config_snapshot SET payload_json = JSON_SET(payload_json, '$.products', JSON_ARRAY('PROD-PF-ZX')) WHERE id='TASK-2026-ZX1-T-V1';
+UPDATE credit_debt SET product_id = 'PROD-PF-ZX' WHERE task_id = 'TASK-2026-ZX1' AND product_id = 'PROD-PF';
 UPDATE task_config_snapshot SET payload_json = JSON_SET(payload_json, '$.products', JSON_ARRAY('PROD-WC-Y25','PROD-FA-Y25')) WHERE id='TASK-2025-HB-T-V1';

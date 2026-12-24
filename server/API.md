@@ -186,7 +186,7 @@
 | GET | `/credit/tasks/:taskId/docs/markdown-docs` | — | `{ fileName, status, matchStatus, body }` |
 | POST | `/credit/markdown-docs/:id/confirm` | — | `{ matchStatus: "已确认" }` |
 | GET | `/credit/tasks/:taskId/discrepancies` | — | 差异 |
-| GET | `/credit/tasks/:taskId/debts` | `productId?` `bucket?`（all / parse / extract / analyze / diff / done） | `{ debts, products: [{ id, name, count, balanceWan }], stats: { all, parse, extract, analyze, diff, done }, total, totalBalanceWan, productId, bucket }`。`products` 含任务范围，笔数按 `credit_debt.product_id` |
+| GET | `/credit/tasks/:taskId/debts` | `productId?` `bucket?`（all / parse / extract / analyze / diff / done） | `{ debts, products: [{ id, name, count, balanceWan }], stats: { all, parse, extract, analyze, diff, done }, total, totalBalanceWan, productId, bucket }`。`products` 含任务范围。笔数按 `credit_debt.product_id`；不在范围内但 `product_name` 与范围内产品相同的借据并入该 tab，避免同名产品拆成两个页签 |
 | GET | `/credit/debts/:id/detail` | — | `{ debt, profile, financials, extractions, rules, evidences, judgment, workbook }` |
 | GET | `/credit/debts/:id/history` | — | `{ adoptedRun, batches, jobs, timeline, extractHint }`。时间轴 / 批次对比 / 执行记录。采用批次写入 `review_json.adoptedRun`，不改最近分析建议 |
 | PUT | `/credit/debts/:id/review` | `{ reviewStatus, locked, auditorClass, auditorStage, conclusionBasis, diffReason, notes, noteItems, evidences, fieldEdits, adoptedRun }` | 同 detail。`evidences` 写入 `debt_snapshot.evidences_json`；`noteItems` / `adoptedRun` / 完成时 `decisions` 写入 `review_json` |

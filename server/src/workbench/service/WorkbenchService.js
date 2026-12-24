@@ -719,7 +719,7 @@ export async function listDiscrepancies(taskId) {
 function matchesBucket(row, bucket) {
   if (!bucket || bucket === "all") return true;
   if (bucket === "parse") return row.profileStatus === "待解析";
-  if (bucket === "extract") return !row.profileStatus || row.profileStatus === "待提取" || row.profileStatus === "待核实";
+  if (bucket === "extract") return !row.profileStatus || row.profileStatus === "待提取" || row.profileStatus === "待核实" || row.profileStatus === "提取中";
   if (bucket === "analyze") return !row.analysisVersion;
   if (bucket === "diff") return !!(row.bankFiveTier && row.suggestedClass && row.bankFiveTier !== row.suggestedClass);
   if (bucket === "done") return row.reviewStatus === "已完成" || row.locked;
@@ -743,13 +743,22 @@ export async function listDebts(taskId, query = {}) {
   const all = (await workbenchDao.listDebtsByTask(taskId)).map(debtOut);
   const scope = await getScope(taskId);
   const byId = new Map();
+  const nameToId = new Map();
   for (const row of scope.products) {
     byId.set(row.id, { id: row.id, name: row.name, count: 0, balanceWan: 0 });
+    if (row.name && !nameToId.has(row.name)) nameToId.set(row.name, row.id);
   }
+  const tabId = (row) => {
+    const id = row.productId || "";
+    if (id && byId.has(id)) return id;
+    const named = nameToId.get(row.productName || "");
+    if (named) return named;
+    return id;
+  };
   let totalBalanceWan = 0;
   for (const row of all) {
     totalBalanceWan += Number(row.balanceWan) || 0;
-    const id = row.productId || "";
+    const id = tabId(row);
     if (!id) continue;
     if (!byId.has(id)) byId.set(id, { id, name: row.productName || id, count: 0, balanceWan: 0 });
     const item = byId.get(id);
@@ -758,7 +767,7 @@ export async function listDebts(taskId, query = {}) {
   }
   const productId = String(query.productId || query.product || "").trim();
   const bucket = String(query.bucket || "").trim();
-  const scoped = productId ? all.filter((row) => row.productId === productId) : all;
+  const scoped = productId ? all.filter((row) => tabId(row) === productId) : all;
   const debts = scoped.filter((row) => matchesBucket(row, bucket));
   return {
     debts,
@@ -1451,6 +1460,11 @@ export async function startRun(taskId, body, ctx) {
     startedAt: nowText(),
     actor: String((ctx && ctx.get && ctx.get("x-rwa-user")) || "审计人员")
   };
+  if (kind === "extract" || kind === "oneclick") {
+    for (const row of plan.debts) {
+      await workbenchDao.updateDebtProfileStatus("提取中", row.id);
+    }
+  }
   if (kind === "extract") {
     await workbenchDao.insertExtractionTask([jobId, taskId, plan.title, "执行中", JSON.stringify(extra)]);
   } else {

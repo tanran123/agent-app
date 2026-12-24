@@ -381,6 +381,13 @@ function sourceLabel(item) {
   return item.source || "Excel批量导入";
 }
 
+function resultClass(text) {
+  if (text === "命中") return "pill61 hit61";
+  if (text === "未命中") return "pill61 miss61";
+  if (text === "待核实") return "pill61 doing61";
+  return "pill61";
+}
+
 const histItems = computed(() => (wb.value.groups || []).flatMap((group) => group.items || []));
 const histCompare = computed(() => {
   const runs = hist.value.batches || [];
@@ -720,7 +727,7 @@ const todos = computed(() => {
                 <tr v-for="item in row.items" :key="item.ruleNo">
                   <td>{{ item.ruleNo }} {{ item.name }}</td>
                   <td>{{ item.formula || item.mode }}</td>
-                  <td>{{ item.result }}</td>
+                  <td class="wb-ops"><span :class="resultClass(item.result)">{{ item.result || '未分析' }}</span></td>
                   <td>{{ item.impact }}</td>
                 </tr>
               </tbody>

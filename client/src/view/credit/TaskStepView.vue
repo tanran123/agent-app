@@ -972,6 +972,23 @@ function statusClass(row) {
   return "pill61";
 }
 
+function extractClass(text) {
+  const value = String(text || "待提取");
+  if (value === "已提取" || value === "已确认" || value === "文件提取") return "pill61 done61";
+  if (value === "提取中" || value === "解析中") return "pill61 doing61";
+  if (value === "提取失败" || value === "解析失败") return "pill61 fail61";
+  if (value === "待核实") return "pill61 hit61";
+  return "pill61";
+}
+
+function parseClass(text) {
+  const value = String(text || "待解析");
+  if (value === "解析成功" || value === "已发布") return "pill61 done61";
+  if (value === "解析中" || value === "提取中") return "pill61 doing61";
+  if (value === "解析失败") return "pill61 fail61";
+  return "pill61";
+}
+
 function listedDebts(data) {
   const name = (currentUser() && currentUser().name) || "";
   return (data.debts || []).filter((item) => {
@@ -1236,7 +1253,7 @@ watch(() => [route.params.taskId, route.params.step, route.query.debt, route.que
                 <tr v-for="row in data.files" :key="row.id" class="clickable" @click="selectedFile = row; docTab = '原始文件'">
                   <td>{{ row.name }}<div class="v75-muted">{{ row.mdId || '待导入解析正文' }}</div></td>
                   <td>{{ row.format || '—' }}</td>
-                  <td>{{ row.parseStatus }}<div v-if="row.classify && row.classify.docType" class="v75-muted">{{ row.classify.docType }} · {{ (row.steps || []).map((item) => item.name + item.status).join(" ") }}</div></td>
+                  <td><span :class="parseClass(row.parseStatus)">{{ row.parseStatus }}</span><div v-if="row.classify && row.classify.docType" class="v75-muted">{{ row.classify.docType }} · {{ (row.steps || []).map((item) => item.name + item.status).join(" ") }}</div></td>
                   <td>{{ row.uploadedAt }}<div class="v75-muted">{{ row.uploadedBy }}</div></td>
                   <td><button type="button" class="v75-btn" @click.stop="parseFile(row.id)">解析</button></td>
                 </tr>
@@ -1442,7 +1459,7 @@ watch(() => [route.params.taskId, route.params.step, route.query.debt, route.que
                           <span class="hs-muted">{{ wanText(row.balanceWan) }} 万元</span>
                         </div>
                       </td>
-                      <td>{{ row.profileStatus || '待提取' }}</td>
+                      <td><span :class="extractClass(row.profileStatus)">{{ row.profileStatus || '待提取' }}</span></td>
                       <td>{{ row.analysisVersion || '待分析' }}</td>
                       <td>
                         <div class="duo61">
@@ -1803,7 +1820,7 @@ watch(() => [route.params.taskId, route.params.step, route.query.debt, route.que
                   <td>{{ row.debtNo }}</td>
                   <td>{{ row.customerName }}</td>
                   <td>{{ row.fileCount }}</td>
-                  <td>{{ row.profileStatus }}</td>
+                  <td><span :class="extractClass(row.profileStatus)">{{ row.profileStatus }}</span></td>
                 </tr>
               </tbody>
             </table>
