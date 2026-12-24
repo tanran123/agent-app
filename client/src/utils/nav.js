@@ -1,8 +1,8 @@
 export const GLOBAL_NAV = [
   { id: "home", label: "工作台", path: "/" },
-  { id: "clients", label: "审计客户", path: "/clients" },
-  { id: "projects", label: "审计项目", path: "/projects" },
-  { id: "knowledge", label: "个人经验与团队知识", path: "/knowledge" },
+  { id: "clients", label: "审计客户管理", path: "/clients" },
+  { id: "projects", label: "审计项目管理", path: "/projects" },
+  { id: "knowledge", label: "审计黄金知识库", path: "/knowledge" },
   { id: "system", label: "系统管理", path: "/system/governance" }
 ];
 

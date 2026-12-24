@@ -1,8 +1,8 @@
 export const AGENT_PAGES = [
   { path: "/", title: "工作台" },
-  { path: "/clients", title: "审计客户" },
-  { path: "/projects", title: "审计项目" },
-  { path: "/knowledge", title: "个人经验与团队知识" },
+  { path: "/clients", title: "审计客户管理" },
+  { path: "/projects", title: "审计项目管理" },
+  { path: "/knowledge", title: "审计黄金知识库" },
   { path: "/sample", title: "示例记录" },
   { path: "/tasks", title: "任务工作台" }
 ];

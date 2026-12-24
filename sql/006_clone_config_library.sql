@@ -1,6 +1,6 @@
 USE credit_audit;
 
--- 把 PRJ-2026-HB 公共配置库 + 信贷产品复制到江南农商 / 专项 / 2025。主键加后缀。
+-- 把 PRJ-2026-HB 公共配置库 + 信贷产品复制到江苏银行 / 专项 / 2025。主键加后缀。
 -- 本文件由 python 展开三次 INSERT；直接 source 时用下面三组。
 
 INSERT IGNORE INTO standard_field

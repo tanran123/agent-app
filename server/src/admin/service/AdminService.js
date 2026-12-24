@@ -13,9 +13,9 @@ import * as dao from "../dao/AdminDao.js";
 export const MENUS = [
   { group: "全局导航", items: [
     { id: "home", name: "工作台" },
-    { id: "clients", name: "审计客户" },
-    { id: "projects", name: "审计项目" },
-    { id: "knowledge", name: "个人经验与团队知识" },
+    { id: "clients", name: "审计客户管理" },
+    { id: "projects", name: "审计项目管理" },
+    { id: "knowledge", name: "审计黄金知识库" },
     { id: "system", name: "系统管理" }
   ] },
   { group: "示例配置", items: [{ id: "sample", name: "示例记录" }] },

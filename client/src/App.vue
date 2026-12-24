@@ -120,8 +120,9 @@ function switchTask(id) {
     <div v-if="navShown" class="side-mask" @click="navShown = false"></div>
     <aside class="side-nav sn-shell" :class="{ shown: navShown }">
       <button type="button" class="sn-brand" @click="go('/')">
-        <strong>信贷审计作业平台</strong>
-        <span>审计客户 · 项目配置 · 季度任务</span>
+        <span class="dl-wordmark">Deloitte<span>.</span></span>
+        <strong>CRAI</strong>
+        <span>Corporate Risk &amp; Audit Intelligence</span>
       </button>
       <nav class="sn-scroll" aria-label="页面">
         <template v-if="level === 'global'">

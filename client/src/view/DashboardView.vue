@@ -38,7 +38,7 @@ function clientCount(data) {
       <div class="hs-stack">
         <div class="hs-page-h">
           <div>
-            <h1>信贷审计作业平台 · 全局工作台</h1>
+            <h1>CRAI · 全局工作台</h1>
             <p class="hs-muted">业务组织主线：审计客户（被审计银行）→ 审计项目（跨季度配置中心）→ 审计任务（季度独立实施单元）→ 贷款客户与借据审阅</p>
           </div>
           <div class="hs-actions">

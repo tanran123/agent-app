@@ -51,8 +51,9 @@ async function submit() {
 <template>
   <div class="login-page">
     <div class="lg-card">
-      <h1>信贷审计作业平台</h1>
-      <p>审计客户 · 项目配置 · 季度任务</p>
+      <span class="dl-wordmark">Deloitte<span>.</span></span>
+      <h1>CRAI</h1>
+      <p>Corporate Risk &amp; Audit Intelligence</p>
       <form @submit.prevent="submit">
         <label class="lg-label" for="loginUser">用户名</label>
         <div class="lg-input"><input id="loginUser" v-model="username" type="text" autocomplete="username" placeholder="请输入用户名" /></div>
