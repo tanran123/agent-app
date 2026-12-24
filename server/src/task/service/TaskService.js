@@ -120,19 +120,63 @@ export async function archiveTask(taskId) {
   return { id: taskId, status: "已归档" };
 }
 
+function isExcelField(row, extra) {
+  if (row.source === "Excel清单映射") return true;
+  const method = String(extra.acquisitionMethod || "").toLowerCase();
+  if (method === "excel") return true;
+  return Array.isArray(extra.methods) && extra.methods.includes("Excel清单映射");
+}
+
+function productRefKeys(product) {
+  const extra = payload(product);
+  const refs = Array.isArray(extra.refs) ? extra.refs.map(String) : [];
+  const fromFields = Array.isArray(extra.fields) ? extra.fields.map((item) => item && item.key).filter(Boolean) : [];
+  return new Set([...refs, ...fromFields]);
+}
+
+function catalogOut(product, fields) {
+  const keys = productRefKeys(product);
+  const cited = fields.filter((row) => {
+    if (keys.has(row.field_key)) return true;
+    const extra = payload(row);
+    return Array.isArray(extra.refsProducts) && extra.refsProducts.includes(product.id);
+  });
+  const excel = cited.filter((row) => isExcelField(row, payload(row)));
+  const otherSources = [...new Set(cited.filter((row) => !isExcelField(row, payload(row))).map((row) => row.source || payload(row).source).filter(Boolean))];
+  return {
+    id: product.id,
+    code: product.code,
+    name: product.name,
+    status: product.status,
+    refCount: cited.length,
+    excelCount: excel.length,
+    otherSources,
+    fields: cited.map((row) => ({
+      key: row.field_key,
+      name: row.name,
+      source: row.source || payload(row).source || ""
+    }))
+  };
+}
+
 export async function getScope(id) {
   const task = await requireTask(id);
+  const project = await requireProject(task.project_id);
   const snapshot = await taskDao.latestSnapshotPayload(id);
   const snap = snapshot[0] ? payload(snapshot[0]) : {};
   const raw = Array.isArray(snap.products) ? snap.products : [];
   const productIds = raw.map((row) => (typeof row === "string" ? row : (row.id || row.productId))).filter(Boolean);
-  const catalog = await libraryDao.listProducts(task.project_id);
+  const fields = await libraryDao.listStandardFields(task.project_id);
+  const catalog = (await libraryDao.listProducts(task.project_id)).map((row) => catalogOut(row, fields));
   const products = catalog.filter((row) => productIds.includes(row.id)).map((row) => ({ id: row.id, code: row.code, name: row.name }));
+  const snapshotHasFieldDetail = raw.some((row) => row && typeof row === "object" && Array.isArray(row.fields) && row.fields.length);
   return {
     taskId: id,
     productIds,
     products,
-    catalog: catalog.map((row) => ({ id: row.id, code: row.code, name: row.name, status: row.status }))
+    catalog,
+    projectConfigVersion: project.config_version,
+    snapshotHasFieldDetail
   };
 }
 

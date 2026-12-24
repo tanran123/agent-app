@@ -64,6 +64,8 @@ export const publishProduct = (projectId, productId) => request.post("/credit/pr
 export const fetchAiConfigs = (projectId) => request.get("/credit/projects/" + projectId + "/ai-extraction-configs");
 export const fetchKnowledgeRollup = (projectId) => request.get("/credit/projects/" + projectId + "/knowledge-rollup");
 export const fetchImportBatches = (taskId) => request.get("/credit/tasks/" + taskId + "/import/batches");
+export const fetchImportTemplate = (taskId) => request.get("/credit/tasks/" + taskId + "/import/template");
+export const previewImportBatch = (taskId, body) => request.post("/credit/tasks/" + taskId + "/import/preview", body);
 export const createImportBatch = (taskId, body) => request.post("/credit/tasks/" + taskId + "/import/batches", body);
 export const fetchRawFiles = (taskId) => request.get("/credit/tasks/" + taskId + "/docs/raw-files");
 export const uploadRawFile = (taskId, body) => request.post("/credit/tasks/" + taskId + "/docs/raw-files", body, { timeout: 120000 });
@@ -71,8 +73,9 @@ export const parseRawFile = (id) => request.post("/credit/raw-files/" + id + "/p
 export const fetchMarkdownDocs = (taskId) => request.get("/credit/tasks/" + taskId + "/docs/markdown-docs");
 export const confirmMarkdownDoc = (id) => request.post("/credit/markdown-docs/" + id + "/confirm");
 export const fetchDiscrepancies = (taskId) => request.get("/credit/tasks/" + taskId + "/discrepancies");
-export const fetchTaskDebts = (taskId) => request.get("/credit/tasks/" + taskId + "/debts");
+export const fetchTaskDebts = (taskId, query) => request.get("/credit/tasks/" + taskId + "/debts", { params: query });
 export const fetchDebtDetail = (id) => request.get("/credit/debts/" + id + "/detail");
+export const fetchDebtHistory = (id) => request.get("/credit/debts/" + id + "/history");
 export const fetchRiskProfiles = (taskId) => request.get("/credit/tasks/" + taskId + "/risk-profiles");
 export const saveDebtReview = (id, body) => request.put("/credit/debts/" + id + "/review", body);
 export const fetchTaskCustomers = (taskId) => request.get("/credit/tasks/" + taskId + "/customers");
@@ -83,6 +86,10 @@ export const fetchAnalyses = (taskId) => request.get("/credit/tasks/" + taskId +
 export const runAnalyses = (taskId) => request.post("/credit/tasks/" + taskId + "/analyses/run");
 export const fetchJudgments = (taskId) => request.get("/credit/tasks/" + taskId + "/judgments");
 export const fetchExtractionTasks = (taskId) => request.get("/credit/tasks/" + taskId + "/extraction-tasks");
+export const startExtractionTasks = (taskId) => request.post("/credit/tasks/" + taskId + "/extraction-tasks", {}, { timeout: 30000 });
+export const fetchRunPlan = (taskId, params) => request.get("/credit/tasks/" + taskId + "/runs/plan", { params });
+export const startTaskRun = (taskId, body) => request.post("/credit/tasks/" + taskId + "/runs", body);
+export const fetchTaskRun = (taskId, jobId) => request.get("/credit/tasks/" + taskId + "/runs/" + jobId);
 export const fetchDeliverables = (taskId) => request.get("/credit/tasks/" + taskId + "/deliverables");
 export const archiveTask = (taskId) => request.post("/credit/tasks/" + taskId + "/archive");
 export const fetchExperiences = () => request.get("/credit/experiences");

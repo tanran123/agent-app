@@ -40,7 +40,7 @@ def run_example(workbook: str) -> str:
 
 @tool
 def parse_document(workbook: str) -> str:
-    """用户给出已有 PDF、图片或文本路径并要求解析资料、抽取字段时调用。workbook 是已有文件路径。没有路径不要猜。调用后需用户确认才会开始。"""
+    """用户给出已有 PDF、图片、Markdown 或文本路径并要求完整解析（扫描后再抽字段）时调用。workbook 是已有文件路径。没有路径不要猜。调用后需用户确认才会开始。只要抽 md 正文时不要用这个，改派 extract。"""
     path = Path(workbook).expanduser().resolve()
     if not path.is_file():
         return "找不到文件：" + str(path)

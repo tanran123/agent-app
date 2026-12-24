@@ -2,7 +2,7 @@
 
 前缀 **`/api`**。前端 `client/src/api/*.js` 里不要再写 `/api`。JSON 请求/响应；错误体 `{ "error": "中文原因" }`，HTTP 状态 400/404/409/500。
 
-计算（分类分析、财务指标）只在 `agent/`。Koa 只存配置、主数据和审阅状态。分类分析 `POST .../analyses/run`、财报 `POST .../calculate` 在计算步未进 `ENABLED` 时返回 **409**。
+计算（分类分析、财务指标）只在 `agent/`。Koa 只存配置、主数据和审阅状态。分类分析 `POST .../analyses/run` 与作业 `kind=analyze` 转发 Flask `POST /api/agent/analyze`，写入 `debt_snapshot.rules_json`、`credit_debt.rules_hit_json` / `suggested_class`。财报 `POST .../calculate` 在计算步未进 `ENABLED` 时返回 **409**。
 
 模块目录：`server/src/<模块>/{controller,service,dao}/`。现有模块：`admin`、`sample`、`client`、`project`、`task`、`library`、`financial`、`report`、`workbench`。
 
@@ -107,9 +107,13 @@
   "taskId": "TASK-…",
   "productIds": ["P-…"],
   "products": [{ "id", "code", "name" }],
-  "catalog": [{ "id", "code", "name", "status" }]
+  "catalog": [{ "id", "code", "name", "status", "refCount", "excelCount", "otherSources", "fields": [{ "key", "name", "source" }] }],
+  "projectConfigVersion": "CFG-…",
+  "snapshotHasFieldDetail": false
 }
 ```
+
+`catalog` 的引用项、Excel 输入项按当前公共配置库核对。任务快照若未留存当时字段明细，`snapshotHasFieldDetail` 为 false。
 
 ### `PUT /credit/tasks/:id/scope`
 
@@ -173,24 +177,31 @@
 
 | 方法 | 路径 | 入参 | 返回要点 |
 | --- | --- | --- | --- |
-| GET/POST | `/credit/tasks/:taskId/import/batches` | POST `{ name }` | 批次 |
+| GET | `/credit/tasks/:taskId/import/template` | — | `{ products: [{ id, code, name, columns: [{ key, name, dataType, requiredRule, source }] }] }`。列 = 任务范围内产品 `refs` ∩ 启用且来源为 `Excel清单映射` 的 `standard_field` |
+| POST | `/credit/tasks/:taskId/import/preview` | `{ productId, csv \| rows }` | `{ passed, errors, columns, rowCount }`。不写库 |
+| GET/POST | `/credit/tasks/:taskId/import/batches` | POST `{ productId, csv \| rows, name? }` | 校验通过行写入 `credit_debt` / `customer_master`，返回 `{ id, status, added, updated, errors }` |
 | GET | `/credit/tasks/:taskId/docs/raw-files` | — | `{ id, name, parseStatus }` |
-| POST | `/credit/tasks/:taskId/docs/raw-files` | `{ name, contentBase64, format?, debtIds?, docType? }` | `{ id, name, parseStatus: "待解析", path }`。原件写到 `output/uploads/<taskId>/<id>/` |
-| POST | `/credit/raw-files/:id/parse` | — | **异步**。立刻 `{ parseStatus: "解析中", jobId }`。后台调 Flask `POST /api/agent/parse`。字段 = 启用且来源为 `AI文档抽取` 的 `standard_field` ∪ 非草稿/停用的 `ai_item_extraction_config`。完成后 `parse_status=解析成功`，正文入 `markdown_doc`，取值合并进本任务借据的 `debt_snapshot.extractions_json`（不覆盖已采纳/已核实），`credit_debt.profile_status` 为已提取或待核实。失败为 `解析失败`。页面按文件列表轮询。 |
+| POST | `/credit/tasks/:taskId/docs/raw-files` | `{ name, contentBase64, format?, debtIds?, docType? }` | `{ id, name, parseStatus: "待解析", path }`。原件写到 `output/uploads/<taskId>/<id>/`。`docType` 为 `待鉴别` / `自动识别` 时，解析鉴别成功后回写 `财报` / `非财报` / `混合` |
+| POST | `/credit/raw-files/:id/parse` | — | **异步**。立刻 `{ parseStatus: "解析中", jobId }`。后台调 Flask `POST /api/agent/parse`。字段 = 启用且来源为 `AI文档抽取` 的 `standard_field` ∪ 非草稿/停用的 `ai_item_extraction_config`。`docType` 为财报/混合时另加启用财务科目。完成后 `parse_status=解析成功`，正文入 `markdown_doc`，审计项合并进 `debt_snapshot.extractions_json`（不覆盖已采纳/已核实），科目写入 `debt_snapshot.financials_json.lines` 和 `customer_financial_report` / `customer_financial_line`，`credit_debt.profile_status` 为已提取或待核实。失败为 `解析失败`。页面按文件列表轮询。 |
 | GET | `/credit/tasks/:taskId/docs/markdown-docs` | — | `{ fileName, status, matchStatus, body }` |
 | POST | `/credit/markdown-docs/:id/confirm` | — | `{ matchStatus: "已确认" }` |
 | GET | `/credit/tasks/:taskId/discrepancies` | — | 差异 |
-| GET | `/credit/tasks/:taskId/debts` | — | `debtOut[]` |
-| GET | `/credit/debts/:id/detail` | — | `{ debt, profile, financials, extractions, rules, evidences, judgment }` |
-| PUT | `/credit/debts/:id/review` | `{ reviewStatus, locked, auditorClass, auditorStage, conclusionType, conclusionBasis }` | `debtOut` |
+| GET | `/credit/tasks/:taskId/debts` | `productId?` `bucket?`（all / parse / extract / analyze / diff / done） | `{ debts, products: [{ id, name, count, balanceWan }], stats: { all, parse, extract, analyze, diff, done }, total, totalBalanceWan, productId, bucket }`。`products` 含任务范围，笔数按 `credit_debt.product_id` |
+| GET | `/credit/debts/:id/detail` | — | `{ debt, profile, financials, extractions, rules, evidences, judgment, workbook }` |
+| GET | `/credit/debts/:id/history` | — | `{ adoptedRun, batches, jobs, timeline, extractHint }`。时间轴 / 批次对比 / 执行记录。采用批次写入 `review_json.adoptedRun`，不改最近分析建议 |
+| PUT | `/credit/debts/:id/review` | `{ reviewStatus, locked, auditorClass, auditorStage, conclusionBasis, diffReason, notes, noteItems, evidences, fieldEdits, adoptedRun }` | 同 detail。`evidences` 写入 `debt_snapshot.evidences_json`；`noteItems` / `adoptedRun` / 完成时 `decisions` 写入 `review_json` |
 | GET | `/credit/tasks/:taskId/customers` | — | `{ id, name, customerNo, groupName, verifiedStatus }` |
 | GET | `/credit/tasks/:taskId/contracts` | — | 合同 |
 | POST | `/credit/customers/:id/verify` | — | `{ verifiedStatus: "已核实" }` |
 | GET | `/credit/tasks/:taskId/analysis-tasks` | — | 分析批次 |
 | GET | `/credit/tasks/:taskId/analyses` | — | `{ debtId, … }` |
-| POST | `/credit/tasks/:taskId/analyses/run` | — | 未启用时 409 |
+| POST | `/credit/tasks/:taskId/analyses/run` | — | **202**。等同 `POST .../runs` 且 `kind=analyze`、`mode=全部执行` |
+| GET | `/credit/tasks/:taskId/runs/plan` | `kind` extract/analyze/oneclick，`mode` 增量执行/全部执行/仅重试失败，`debtIds`，`fieldKeys` | 计划窗：借据、客户（`status`/`version`）、`impacts`（缺少输入的规则、依赖取值）、资料、提取项次、规则次数、`canStart`、`note`。不跑模型 |
+| POST | `/credit/tasks/:taskId/runs` | `{ kind, mode, debtIds, fieldKeys }` | **202** 立刻 `{ id, status: "执行中", kind, title }`。提取排队 `parseRawFile`；分类分析转发 Flask `POST /api/agent/analyze`，命中写入快照与建议分类，不改人工认定 |
+| GET | `/credit/tasks/:taskId/runs/:jobId` | — | `{ id, status, index, total, logs, failed, note }`。轮询至已完成/失败/部分失败 |
 | GET | `/credit/tasks/:taskId/judgments` | — | 认定 |
-| GET | `/credit/tasks/:taskId/extraction-tasks` | — | 提取任务 |
+| GET | `/credit/tasks/:taskId/extraction-tasks` | — | `{ id, name, status, steps, classify }`。`steps` 为 classify / ocr / extract 进度，写在 `profile_extraction_task.payload_json` |
+| POST | `/credit/tasks/:taskId/extraction-tasks` | — | 对本任务全部待解析资料排队。立刻 `{ parseStatus: "解析中", count, jobs }`。每份走鉴别 → 扫描或抽字段。不新建表 |
 | GET | `/credit/tasks/:taskId/deliverables` | — | `{ workpapers, reports, archiveChecklist }` |
 | GET/POST | `/credit/experiences` | POST `{ title, scope }` | 经验；新建 `status=草稿` |
 | GET | `/credit/ai-discoveries` | — | AI 发现 |

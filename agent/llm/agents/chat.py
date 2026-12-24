@@ -10,17 +10,30 @@ from deepagents.middleware.filesystem import FilesystemMiddleware, FilesystemPer
 
 from agent.llm.agents.skills_backend import SkillsBackend
 from agent.llm.client import chat_model
-from agent.llm.prompts.layout import system_prompt
+from agent.llm.prompts.layout import subagent_prompt, system_prompt
 from agent.llm.session.turn_middleware import TurnContextMiddleware
 from agent.llm.settings import LLM
 from agent.storage import checkpointer, store
 from agent.tools import tools
+from agent.tools.classify import classify_file
+from agent.tools.extract import extract_fields
+from agent.tools.ocr import ocr_scan
 
 _READ_ONLY_TOOLS = ["ls", "read_file", "glob", "grep"]
 _PERMISSIONS = [
     FilesystemPermission(operations=["read"], paths=["/skills/**"], mode="allow"),
     FilesystemPermission(operations=["write"], paths=["/**"], mode="deny"),
 ]
+
+
+def _subagent(name: str, extra_tools: list):
+    description, body = subagent_prompt(name)
+    return {
+        "name": name,
+        "description": description,
+        "system_prompt": body,
+        "tools": extra_tools,
+    }
 
 
 def build_chat_agent(current=None):
@@ -37,7 +50,11 @@ def build_chat_agent(current=None):
         tools=tools,
         system_prompt=system_prompt(),
         skills=["/skills/"],
-        subagents=None,
+        subagents=[
+            _subagent("classify", [classify_file]),
+            _subagent("ocr", [ocr_scan]),
+            _subagent("extract", [extract_fields]),
+        ],
         backend=backend,
         middleware=[
             FilesystemMiddleware(

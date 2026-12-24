@@ -1,7 +1,7 @@
 # 计量工作台框架
 
 信贷审计作业壳：登录和权限、三套上下文侧栏、右下角对话、确认后再跑计算、系统管理。  
-菜单结构对齐 `信审智核_审计资料库与任务工作台_v7.5.html`。计算仍只在 `agent/`，当前 `ENABLED` 仍是 `example`。
+菜单结构对齐 `信审智核_审计资料库与任务工作台_v7.5.html`。计算仍只在 `agent/`，当前 `ENABLED` 是 `example` 与 `classification`。
 
 生成代码前先读 `AGENTS.md`。加业务前先读 `CONTENT.md`（要补哪些文件和表）。
 
@@ -14,9 +14,9 @@
 | `sql/` | `001_schema.sql` 建表，`002_seed.sql` 灌数 |
 | `agent/` | 对话总控和计算流水线。说明见 `agent/README.md` |
 | `knowledge/` | 领域规则槽。对照示例在 `local/` 和 `weknora/` |
-| `samples/` | 示例源文件，给 `example` 步用 |
+| `samples/` | 示例源文件；`samples/import/` 借据清单 CSV，`samples/docs/` 五级分类校验用资料/财报 MD |
 | `qa/` | 壳的自动化测例 |
-| `app.py` | Flask：`/health`、`/health/qa`、`/api/agent/chat` |
+| `app.py` | Flask：`/health`、`/health/qa`、`/api/agent/chat`、`/api/agent/classify`、`/api/agent/ocr`、`/api/agent/extract`、`/api/agent/parse`、`/api/agent/analyze` |
 | `CONTENT.md` | 往这个壳上加一个领域时要准备什么 |
 | `skills/` | 跨 Cursor / Claude Code / Codex 的编程技能正文 |
 

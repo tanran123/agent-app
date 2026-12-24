@@ -69,6 +69,36 @@ export function insertImportBatch(values) {
   return query("INSERT INTO import_batch (id, task_id, name, status, payload_json) VALUES (?, ?, ?, '已确认', ?)", values);
 }
 
+export function findDebtByTaskAndNo(taskId, debtNo) {
+  return query("SELECT * FROM credit_debt WHERE task_id = ? AND debt_no = ?", [taskId, debtNo]);
+}
+
+export function insertDebt(values) {
+  return query(
+    "INSERT INTO credit_debt (id, debt_no, task_id, customer_id, customer_name, product_id, product_name, contract_no, balance_wan, overdue_days, bank_five_tier, bank_ecl_stage, review_status, suggested_class, suggested_stage, locked, group_name, big_loan_type, branch, start_date, maturity_date, rate, guarantee_mode, guarantor, assignee, reviewer, profile_status, risk_level, conclusion_type, conclusion_basis, rules_hit_json, evidence_count, analysis_version, updated_at, review_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', 0, ?, ?, '', ?, ?, ?, ?, ?, '', '', '待提取', '', '', '', NULL, 0, '', ?, NULL)",
+    values
+  );
+}
+
+export function updateDebtFromImport(values) {
+  return query(
+    "UPDATE credit_debt SET customer_id = ?, customer_name = ?, product_id = ?, product_name = ?, contract_no = ?, balance_wan = ?, overdue_days = ?, bank_five_tier = ?, bank_ecl_stage = ?, group_name = ?, big_loan_type = ?, start_date = ?, maturity_date = ?, rate = ?, guarantee_mode = ?, guarantor = ?, updated_at = ? WHERE id = ?",
+    values
+  );
+}
+
+export function findCustomerByNo(customerNo) {
+  return query("SELECT * FROM customer_master WHERE customer_no = ? LIMIT 1", [customerNo]);
+}
+
+export function findCustomerByName(name) {
+  return query("SELECT * FROM customer_master WHERE name = ? LIMIT 1", [name]);
+}
+
+export function insertCustomer(values) {
+  return query("INSERT INTO customer_master (id, customer_no, name, group_name, payload_json) VALUES (?, ?, ?, ?, ?)", values);
+}
+
 export function listRawFiles(taskId) {
   return query("SELECT * FROM raw_file WHERE task_id = ? ORDER BY id", [taskId]);
 }
@@ -103,6 +133,53 @@ export function updateDebtSnapshotExtractions(extractionsJson, debtId) {
   return query("UPDATE debt_snapshot SET extractions_json = ? WHERE debt_id = ?", [extractionsJson, debtId]);
 }
 
+export function upsertDebtSnapshotFinancials(debtId, financialsJson) {
+  return query(
+    "INSERT INTO debt_snapshot (debt_id, financials_json, extractions_json, rules_json, evidences_json) VALUES (?, ?, NULL, NULL, NULL) ON DUPLICATE KEY UPDATE financials_json = VALUES(financials_json)",
+    [debtId, financialsJson]
+  );
+}
+
+export function updateDebtSnapshotFinancials(financialsJson, debtId) {
+  return query("UPDATE debt_snapshot SET financials_json = ? WHERE debt_id = ?", [financialsJson, debtId]);
+}
+
+export function upsertSnapshotEvidences(debtId, evidencesJson) {
+  return query(
+    "INSERT INTO debt_snapshot (debt_id, financials_json, extractions_json, rules_json, evidences_json) VALUES (?, NULL, NULL, NULL, ?) ON DUPLICATE KEY UPDATE evidences_json = VALUES(evidences_json)",
+    [debtId, evidencesJson]
+  );
+}
+
+export function upsertDebtSnapshotRules(debtId, rulesJson) {
+  return query(
+    "INSERT INTO debt_snapshot (debt_id, financials_json, extractions_json, rules_json, evidences_json) VALUES (?, NULL, NULL, ?, NULL) ON DUPLICATE KEY UPDATE rules_json = VALUES(rules_json)",
+    [debtId, rulesJson]
+  );
+}
+
+export function updateDebtSnapshotRules(rulesJson, debtId) {
+  return query("UPDATE debt_snapshot SET rules_json = ? WHERE debt_id = ?", [rulesJson, debtId]);
+}
+
+export function updateDebtAnalysis(suggestedClass, suggestedStage, rulesHitJson, analysisVersion, updatedAt, id) {
+  return query(
+    "UPDATE credit_debt SET suggested_class = ?, suggested_stage = ?, rules_hit_json = ?, analysis_version = ?, updated_at = ? WHERE id = ?",
+    [suggestedClass, suggestedStage, rulesHitJson, analysisVersion, updatedAt, id]
+  );
+}
+
+export function upsertClassificationAnalysis(debtId, taskId, payloadJson) {
+  return query(
+    "INSERT INTO classification_analysis (debt_id, task_id, payload_json) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE task_id = VALUES(task_id), payload_json = VALUES(payload_json)",
+    [debtId, taskId, payloadJson]
+  );
+}
+
+export function updateEvidenceCount(count, id) {
+  return query("UPDATE credit_debt SET evidence_count = ? WHERE id = ?", [count, id]);
+}
+
 export function updateDebtProfileStatus(status, id) {
   return query("UPDATE credit_debt SET profile_status = ? WHERE id = ?", [status, id]);
 }
@@ -113,6 +190,10 @@ export function insertExtractionTask(values) {
 
 export function updateExtractionTask(status, payloadJson, id) {
   return query("UPDATE profile_extraction_task SET status = ?, payload_json = ? WHERE id = ?", [status, payloadJson, id]);
+}
+
+export function findExtractionTask(id) {
+  return query("SELECT * FROM profile_extraction_task WHERE id = ?", [id]);
 }
 
 export function findRawFile(id) {
@@ -161,6 +242,18 @@ export function listAnalyses(taskId) {
 
 export function listPendingAnalysis(taskId) {
   return query("SELECT * FROM classification_analysis_task WHERE task_id = ? AND status = '待执行'", [taskId]);
+}
+
+export function insertAnalysisTask(values) {
+  return query("INSERT INTO classification_analysis_task (id, task_id, name, status, payload_json) VALUES (?, ?, ?, ?, ?)", values);
+}
+
+export function updateAnalysisTask(status, payloadJson, id) {
+  return query("UPDATE classification_analysis_task SET status = ?, payload_json = ? WHERE id = ?", [status, payloadJson, id]);
+}
+
+export function findAnalysisTask(id) {
+  return query("SELECT * FROM classification_analysis_task WHERE id = ?", [id]);
 }
 
 export function listJudgments(taskId) {

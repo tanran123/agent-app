@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-ENABLED: tuple[str, ...] = ("example",)
+ENABLED: tuple[str, ...] = ("example", "classification")
 
 
 @dataclass(frozen=True)

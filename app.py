@@ -30,7 +30,13 @@ from flask import Flask, jsonify, request
 
 from agent.llm.client import use_llm_config
 from agent.llm.graph import reply as agent_reply
+from agent.llm.classify import inspect
+from agent.llm.extract import from_markdown
+from agent.llm.ocr import scan
 from agent.llm.parse_document import parse_document
+from agent.core.pipeline.registry import ENABLED
+from agent.steps.classification.program import NAME as CLASSIFICATION
+from agent.steps.classification.program import run as run_classification
 
 app = Flask(__name__, static_folder=None)
 
@@ -78,6 +84,86 @@ def agent_chat():
         return jsonify({"error": str(exc)}), 400
     except Exception as exc:
         return jsonify({"error": str(exc)}), 500
+    return jsonify(result)
+
+
+@app.post("/api/agent/classify")
+def agent_classify():
+    data = request.get_json(silent=True) or {}
+    path = data.get("path") if isinstance(data.get("path"), str) else ""
+    if not path.strip():
+        return jsonify({"error": "没有文件路径"}), 400
+    name = data.get("name") if isinstance(data.get("name"), str) else ""
+    try:
+        with use_llm_config(data.get("llm") if isinstance(data.get("llm"), dict) else None):
+            result = inspect(path.strip(), name)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 500
+    return jsonify(result)
+
+
+@app.post("/api/agent/ocr")
+def agent_ocr():
+    data = request.get_json(silent=True) or {}
+    path = data.get("path") if isinstance(data.get("path"), str) else ""
+    if not path.strip():
+        return jsonify({"error": "没有文件路径"}), 400
+    name = data.get("name") if isinstance(data.get("name"), str) else ""
+    try:
+        with use_llm_config(data.get("llm") if isinstance(data.get("llm"), dict) else None):
+            result = scan(path.strip(), name)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 500
+    return jsonify(result)
+
+
+@app.post("/api/agent/extract")
+def agent_extract():
+    data = request.get_json(silent=True) or {}
+    markdown = data.get("markdown") if isinstance(data.get("markdown"), str) else ""
+    path = data.get("path") if isinstance(data.get("path"), str) else ""
+    name = data.get("name") if isinstance(data.get("name"), str) else ""
+    fields = data.get("fields") if isinstance(data.get("fields"), list) else []
+    if not markdown.strip() and path.strip():
+        target = Path(path.strip()).expanduser().resolve()
+        if not target.is_file():
+            return jsonify({"error": "找不到文件"}), 400
+        markdown = target.read_text(encoding="utf-8", errors="replace")
+        name = name or target.name
+    if not markdown.strip():
+        return jsonify({"error": "没有 Markdown 正文"}), 400
+    try:
+        with use_llm_config(data.get("llm") if isinstance(data.get("llm"), dict) else None):
+            result = from_markdown(markdown, fields, name)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 500
+    return jsonify(result)
+
+
+@app.post("/api/agent/analyze")
+def agent_analyze():
+    data = request.get_json(silent=True) or {}
+    if CLASSIFICATION not in ENABLED:
+        return jsonify({"error": "分类分析计算尚未进入 ENABLED，已停住"}), 409
+    facts = data.get("facts") if isinstance(data.get("facts"), dict) else {}
+    rules = data.get("rules") if isinstance(data.get("rules"), list) else []
+    if not rules:
+        return jsonify({"error": "没有启用规则"}), 400
+    try:
+        done = run_classification({"facts": facts, "rules": rules, "steps_ran": []})
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 500
+    result = done.get("result") if isinstance(done, dict) else None
+    if not isinstance(result, dict):
+        return jsonify({"error": "分类分析没有返回结果"}), 500
     return jsonify(result)
 
 

@@ -10,7 +10,6 @@ const view = ref(null);
 const form = ref(null);
 const error = ref("");
 const keyword = ref("");
-const typeFilter = ref("");
 const page = ref(1);
 const size = ref(10);
 const sortKey = ref("name");
@@ -71,20 +70,29 @@ function toggleSort(key) {
   else { sortKey.value = key; sortAsc.value = true; }
 }
 
+function arrow(key) {
+  if (sortKey.value !== key) return "";
+  return sortAsc.value ? " ↑" : " ↓";
+}
+
+function goProjects(row) {
+  router.push({ path: "/projects", query: { client: row.id } });
+}
+
 function filtered(list) {
-  return list.filter((row) => {
-    const q = keyword.value.trim();
-    const hit = !q || [row.name, row.code, row.shortName, row.type].join(" ").includes(q);
-    return hit && (!typeFilter.value || row.type === typeFilter.value);
-  });
+  const q = keyword.value.trim();
+  if (!q) return list;
+  return list.filter((row) => [row.name, row.code, row.shortName, row.type].join(" ").includes(q));
 }
 
 function sorted(list) {
   const rows = filtered(list).slice();
   rows.sort((a, b) => {
-    const va = String(a[sortKey.value] || "");
-    const vb = String(b[sortKey.value] || "");
-    const cmp = va.localeCompare(vb, "zh");
+    const va = a[sortKey.value];
+    const vb = b[sortKey.value];
+    const cmp = typeof va === "number" || typeof vb === "number"
+      ? Number(va || 0) - Number(vb || 0)
+      : String(va || "").localeCompare(String(vb || ""), "zh");
     return sortAsc.value ? cmp : -cmp;
   });
   return rows;
@@ -97,8 +105,12 @@ function paged(list) {
 }
 
 function setSize(n) {
-  size.value = n;
+  size.value = Number(n);
   page.value = 1;
+}
+
+function pages(list) {
+  return Math.max(1, Math.ceil(filtered(list).length / size.value));
 }
 </script>
 
@@ -106,50 +118,42 @@ function setSize(n) {
   <AsyncView ref="view" :load="load">
     <template #default="{ data }">
       <p v-if="error" class="notice danger">{{ error }}</p>
-      <div class="hs-stack">
-        <div class="hs-page-h">
+      <div class="clients-page">
+        <div class="clients-head">
           <div>
             <h1>审计客户管理（被审计银行及金融机构）</h1>
-            <p class="hs-muted">平台最上层业务入口：维护被审计机构基本信息与项目归集；点击任一审计客户即可进入该机构的审计项目列表。</p>
+            <p>平台最上层业务入口：维护被审计机构基本信息与项目归集；点击任一审计客户即可进入该机构的审计项目列表。</p>
           </div>
-          <div class="hs-actions">
-            <input v-model="keyword" class="hs-input" placeholder="搜索名称、简称、编码、类型..." @input="page = 1" />
+          <div class="clients-tools">
+            <label class="clients-search">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3-3"/></svg>
+              <input v-model="keyword" placeholder="搜索名称、简称、编码、类型..." @input="page = 1">
+            </label>
             <button type="button" class="hs-btn navy" @click="form = blank()">＋ 新建审计客户</button>
           </div>
         </div>
-        <div v-if="form" class="hs-card">
-          <div class="hs-card-h"><h2>{{ form.creating ? '新建审计客户' : '编辑审计客户' }}</h2></div>
-          <div class="hs-card-b form-grid">
-            <div class="field"><label>审计客户全称 *</label><input v-model="form.name" type="text"></div>
-            <div class="field"><label>客户编码 *</label><input v-model="form.code" type="text"></div>
-            <div class="field"><label>客户简称</label><input v-model="form.shortName" type="text"></div>
-            <div class="field"><label>机构类型</label>
-              <select v-model="form.type">
-                <option v-for="item in TYPES" :key="item">{{ item }}</option>
-              </select>
-            </div>
-            <div class="field"><label>所属集团</label><input v-model="form.groupName" type="text"></div>
-            <div class="field"><label>业务联系人</label><input v-model="form.contact" type="text"></div>
-            <div class="field full"><label>机构基本情况</label><textarea v-model="form.profile"></textarea></div>
-            <p v-if="error" class="notice danger field full">{{ error }}</p>
-            <div class="field full">
-              <div class="hs-actions">
-                <button type="button" class="hs-btn" @click="form = null">取消</button>
-                <button type="button" class="hs-btn navy" @click="save">保存审计客户档案</button>
-              </div>
-            </div>
-          </div>
-        </div>
-        <div class="hs-card">
-          <div class="table-toolbar">
-            <select v-model="typeFilter" @change="page = 1">
-              <option value="">全部机构类型</option>
-              <option v-for="item in TYPES" :key="item" :value="item">{{ item }}</option>
+        <form v-if="form" class="clients-form" @submit.prevent="save">
+          <h2>{{ form.creating ? '新建审计客户' : '编辑审计客户' }}</h2>
+          <div class="field"><label>审计客户全称 *</label><input v-model="form.name" required placeholder="如：东海城市商业银行股份有限公司"></div>
+          <div class="field"><label>客户编码 *</label><input v-model="form.code" required placeholder="请输入客户编码"></div>
+          <div class="field"><label>客户简称</label><input v-model="form.shortName" placeholder="如：东海城商行"></div>
+          <div class="field"><label>机构类型</label>
+            <select v-model="form.type">
+              <option v-for="item in TYPES" :key="item">{{ item }}</option>
             </select>
-            <span class="hs-muted">共 {{ filtered(data).length }} 条</span>
           </div>
+          <div class="field"><label>所属集团</label><input v-model="form.groupName" placeholder="如适用"></div>
+          <div class="field"><label>业务联系人</label><input v-model="form.contact" placeholder="姓名及部门职务"></div>
+          <div class="field" style="grid-column: 1 / -1"><label>机构基本情况</label><textarea v-model="form.profile" placeholder="资产规模、核心对公信贷业务特征" rows="3"></textarea></div>
+          <p v-if="error" class="notice danger" style="grid-column: 1 / -1">{{ error }}</p>
+          <div class="actions">
+            <button type="button" class="hs-btn" @click="form = null">取消</button>
+            <button type="submit" class="hs-btn navy">保存审计客户档案</button>
+          </div>
+        </form>
+        <div class="clients-table">
           <div v-if="!filtered(data).length" class="hs-empty">
-            {{ data.length ? '没有匹配客户。' : '暂无审计客户。' }}
+            {{ data.length ? '暂无匹配客户。' : '暂无审计客户。' }}
             <div v-if="!data.length" class="hs-actions" style="justify-content: center; margin-top: 12px">
               <button type="button" class="hs-btn navy" @click="form = blank()">＋ 新建审计客户</button>
             </div>
@@ -157,45 +161,58 @@ function setSize(n) {
           <table v-else class="hs-table">
             <thead>
               <tr>
-                <th><button type="button" class="hs-link" @click="toggleSort('name')">名称 / 编码 {{ sortKey === 'name' ? (sortAsc ? '↑' : '↓') : '↕' }}</button></th>
-                <th>机构类型</th>
-                <th class="num">已建项目数</th>
-                <th class="num">执行中项目</th>
-                <th>最近项目</th>
-                <th>最近任务基准日</th>
-                <th>联系人</th>
-                <th>操作</th>
+                <th>
+                  <button type="button" class="hs-link" @click="toggleSort('name')">审计客户名称{{ arrow('name') }}</button>
+                  /
+                  <button type="button" class="hs-link" @click="toggleSort('code')">编码{{ arrow('code') }}</button>
+                </th>
+                <th><button type="button" class="hs-link" @click="toggleSort('type')">机构类型{{ arrow('type') }}</button></th>
+                <th class="num"><button type="button" class="hs-link" @click="toggleSort('projectCount')">已建项目数{{ arrow('projectCount') }}</button></th>
+                <th class="num"><button type="button" class="hs-link" @click="toggleSort('executingProjectCount')">执行中项目{{ arrow('executingProjectCount') }}</button></th>
+                <th><button type="button" class="hs-link" @click="toggleSort('latestProjectName')">最近审计项目{{ arrow('latestProjectName') }}</button></th>
+                <th><button type="button" class="hs-link" @click="toggleSort('latestBenchmarkDate')">最近任务基准日{{ arrow('latestBenchmarkDate') }}</button></th>
+                <th><button type="button" class="hs-link" @click="toggleSort('contact')">客户联系人{{ arrow('contact') }}</button></th>
+                <th style="text-align: right">操作</th>
               </tr>
             </thead>
             <tbody>
               <tr v-for="row in paged(data)" :key="row.id">
-                <td><span class="cell-strong">{{ row.name }}</span><span class="cell-sub">{{ row.code }} · {{ row.shortName }}</span></td>
+                <td>
+                  <button type="button" class="name-btn" @click="goProjects(row)">
+                    <span class="cell-strong">{{ row.name }}</span>
+                    <span class="code-sub">{{ row.code }} · {{ row.shortName }}</span>
+                  </button>
+                </td>
                 <td>{{ row.type }}</td>
                 <td class="num">{{ row.projectCount }}</td>
-                <td class="num">{{ row.executingProjectCount }}</td>
+                <td class="num exec">{{ row.executingProjectCount }}</td>
                 <td>
                   <button v-if="row.latestProjectId" type="button" class="hs-link" @click="router.push('/projects/' + row.latestProjectId + '/overview')">{{ row.latestProjectName }}</button>
                   <span v-else class="hs-muted">尚未立项</span>
                 </td>
-                <td>{{ row.latestBenchmarkDate || '暂无已完成任务' }}</td>
+                <td class="date-cell">{{ row.latestBenchmarkDate || '暂无已完成任务' }}</td>
                 <td>{{ row.contact }}</td>
                 <td class="row-actions">
                   <button type="button" class="hs-link" @click="router.push('/clients/' + row.id)">详情</button>
                   <button type="button" class="hs-link" @click="form = blank(row)">编辑</button>
-                  <button type="button" class="hs-link" @click="remove(row)">删除</button>
-                  <button type="button" class="hs-link" @click="router.push({ path: '/projects', query: { client: row.id } })">查看项目列表</button>
+                  <button type="button" class="hs-link danger" @click="remove(row)">删除</button>
+                  <button type="button" class="hs-link" @click="goProjects(row)">查看项目列表 →</button>
                 </td>
               </tr>
             </tbody>
           </table>
-          <div class="hs-pager">
-            <span>共 {{ filtered(data).length }} 条</span>
-            <span class="spacer"></span>
-            <button v-for="n in [5, 10, 20, 50]" :key="n" type="button" :class="{ on: size === n }" @click="setSize(n)">{{ n }} 条</button>
-            <button type="button" :disabled="page === 1" @click="page -= 1">上一页</button>
-            <span>{{ page }} / {{ Math.max(1, Math.ceil(filtered(data).length / size)) }}</span>
-            <button type="button" :disabled="page * size >= filtered(data).length" @click="page += 1">下一页</button>
-          </div>
+        </div>
+        <div class="clients-pager">
+          <span>{{ filtered(data).length ? '共 ' + filtered(data).length + ' 条' : '暂无匹配客户' }}</span>
+          <select :value="size" @change="setSize($event.target.value)">
+            <option :value="5">5 条/页</option>
+            <option :value="10">10 条/页</option>
+            <option :value="20">20 条/页</option>
+            <option :value="50">50 条/页</option>
+          </select>
+          <button type="button" :disabled="page === 1" @click="page -= 1">上一页</button>
+          <span>{{ page }} / {{ pages(data) }}</span>
+          <button type="button" :disabled="page >= pages(data)" @click="page += 1">下一页</button>
         </div>
       </div>
     </template>

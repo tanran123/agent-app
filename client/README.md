@@ -19,7 +19,7 @@ Vue 3 + Vue Router + Vuex + axios。开发服务把 `/api` 代理到 `http://127
 | `src/composables/usePick.js` | 列表勾选 |
 | `src/api/` | `request.js`、`sample.js`、`admin.js`、`agent.js`、`bootstrap.js`、`credit.js`。信贷入参返回见仓库 `server/API.md` |
 | `src/view/DashboardView.vue` | 工作台 `/` |
-| `src/view/credit/` | 审计客户、项目概览/任务、配置总览、公共配置库、产品配置、任务工作台、兼容画像 `DebtPortraitView.vue`、知识 |
+| `src/view/credit/` | 审计客户、项目概览/任务、配置总览、公共配置库、产品配置、任务工作台（`TaskStepView.vue` 清单、`DebtWorkbench.vue` 单笔）、兼容画像 `DebtPortraitView.vue`、知识 |
 | `src/view/sample/` | 示例页。新页面照 `ItemsView.vue` |
 | `src/view/system/` | 登录、治理与留痕、用户、角色、权限、日志、大模型、Token、字典 |
 | `src/components/AsyncView.vue` | 加载壳，属性只有 `load` |

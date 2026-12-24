@@ -1,3 +1,3 @@
-from agent.steps import example
+from agent.steps import classification, example
 
-ORDER = (example,)
+ORDER = (example, classification)

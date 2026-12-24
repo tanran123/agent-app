@@ -43,6 +43,7 @@ export function debtOut(row) {
     conclusionType: row.conclusion_type, conclusionBasis: row.conclusion_basis,
     rulesHit: parseJson(row.rules_hit_json, []), evidenceCount: Number(row.evidence_count || 0),
     analysisVersion: row.analysis_version, updatedAt: row.updated_at,
-    watched: !!review.watched, recycled: !!review.recycled
+    watched: !!review.watched, recycled: !!review.recycled,
+    adoptedRun: review.adoptedRun || ""
   };
 }

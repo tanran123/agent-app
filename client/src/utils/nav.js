@@ -38,12 +38,7 @@ export const TASK_TABS = [
 ];
 
 export const TASK_INNER = {
-  w5: [
-    { id: "w5", label: "借据清单" },
-    { id: "w4", label: "客户档案" },
-    { id: "w6", label: "分析批次" },
-    { id: "w2", label: "清单导入" }
-  ],
+  w5: [],
   w4: [
     { id: "w5", label: "借据清单" },
     { id: "w4", label: "客户档案" },

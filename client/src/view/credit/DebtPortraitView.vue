@@ -9,7 +9,8 @@ const router = useRouter();
 const view = ref(null);
 const load = async () => {
   const taskId = String(route.params.taskId || "");
-  const debts = await fetchTaskDebts(taskId);
+  const board = await fetchTaskDebts(taskId);
+  const debts = Array.isArray(board) ? board : (board.debts || []);
   const debtId = String(route.query.debt || (debts[0] ? debts[0].id : ""));
   const detail = debtId ? await fetchDebtDetail(debtId) : null;
   return { debts, detail };

@@ -71,7 +71,7 @@ const page = ref(1);
 const size = ref(10);
 const picked = ref([]);
 const pane = ref("");
-const refsOpen = ref(false);
+const refsOpen = ref(true);
 const knowTab = ref("entry");
 const selectedKnow = ref("");
 const selectedRef = ref("");
@@ -1035,7 +1035,7 @@ function clearFilter() {
   page.value = 1;
 }
 
-watch(() => selected.value, () => { refsOpen.value = false; });
+watch(() => selected.value, () => { refsOpen.value = true; });
 watch(() => route.fullPath, () => { if (view.value) view.value.reload(); });
 </script>
 

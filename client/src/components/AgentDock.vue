@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { sendAgentChat } from "@/api/agent";
 import { AGENT_FORMS, AGENT_PAGES, apisFor } from "@/utils/agentCatalog";
@@ -60,11 +60,17 @@ const dockStart = computed(() => {
   return x < 260;
 });
 
+function openDock() {
+  open.value = true;
+}
+
 onMounted(() => {
+  window.addEventListener("rwa-open-agent", openDock);
   if (!place.value || !dock.value) return;
   const rect = dock.value.getBoundingClientRect();
   place.value = clampPlace(place.value.x, place.value.y, rect.width, rect.height);
 });
+onBeforeUnmount(() => window.removeEventListener("rwa-open-agent", openDock));
 
 function startDrag(event) {
   if (event.button !== 0) return;
