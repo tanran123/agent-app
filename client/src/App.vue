@@ -121,8 +121,7 @@ function switchTask(id) {
     <aside class="side-nav sn-shell" :class="{ shown: navShown }">
       <button type="button" class="sn-brand" @click="go('/')">
         <span class="dl-wordmark">Deloitte<span>.</span></span>
-        <strong>CRAI</strong>
-        <span>Corporate Risk &amp; Audit Intelligence</span>
+        <span class="sn-brand-sub">credit review工作平台</span>
       </button>
       <nav class="sn-scroll" aria-label="页面">
         <template v-if="level === 'global'">
