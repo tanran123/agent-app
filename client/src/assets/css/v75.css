@@ -452,6 +452,7 @@ button.hs-ii-row .li-title { display: block; white-space: normal; line-height: 1
 .hs-ii3 > article { padding: 16px 20px; }
 .hs-ii3 > article h3 { font-size: 16px; line-height: 1.4; margin-bottom: 8px; }
 .hs-ii-row .li-title { display: flex; align-items: center; gap: 8px; font-weight: 600; color: #0F243E; }
+.hs-ii-row .li-title .hs-link { margin-left: auto; font-weight: 500; }
 .hs-ii-row .li-code { font-size: 11px; color: #355275; font-weight: 500; margin-top: 2px; }
 .hs-ii-row .li-desc { font-size: 12px; color: #64748B; margin-top: 2px; }
 .hs-ii-row.on { background: #EAF2FC; box-shadow: inset 4px 0 #295A91; }

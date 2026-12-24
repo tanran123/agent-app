@@ -219,6 +219,44 @@ function inherit(products) {
   refsForm.value.selected = [...set];
 }
 
+function clearRefFilter() {
+  refKw.value = "";
+  refCat.value = "";
+  refType.value = "";
+  refPage.value = 1;
+}
+
+function itemPages(fields) {
+  return Math.max(1, Math.ceil(enabledItems(fields).length / 20));
+}
+
+function neededItems(fields) {
+  return fields.filter((row) => row.status === "启用" && Array.isArray(row.refsRules) && row.refsRules.length);
+}
+
+function missingNeeded(fields) {
+  if (!refsForm.value) return [];
+  const picked = new Set(refsForm.value.selected);
+  return neededItems(fields).filter((row) => !picked.has(row.key));
+}
+
+function fillNeeded(fields) {
+  const keys = missingNeeded(fields).map((row) => row.key);
+  refsForm.value.selected = [...new Set(refsForm.value.selected.concat(keys))];
+}
+
+function selectedGroups(fields) {
+  if (!refsForm.value) return [];
+  const map = new Map();
+  for (const key of refsForm.value.selected) {
+    const row = fieldOf(fields, key);
+    const cat = (row && row.category) || "未分组";
+    if (!map.has(cat)) map.set(cat, []);
+    map.get(cat).push(key);
+  }
+  return [...map.entries()];
+}
+
 async function saveRefs(products, fields) {
   const body = refsForm.value;
   if (body.batchIds) {
@@ -521,6 +559,11 @@ watch(() => route.query.product, () => { located = false; });
         </table>
         <div v-if="refsForm && !refItem" class="hs-ii3" style="grid-template-columns: 1.65fr 1fr">
           <section>
+            <div class="hs-pane-h">可选项 · {{ enabledItems(data.fields).length }}</div>
+            <div v-if="missingNeeded(data.fields).length" class="hs-note">
+              规则还缺 {{ missingNeeded(data.fields).length }} 个可用信息项。
+              <button type="button" class="hs-link" @click="fillNeeded(data.fields)">补齐可用项</button>
+            </div>
             <div class="hs-filters pad">
               <input v-model="refKw" placeholder="搜索名称、编码或业务口径" @input="refPage = 1">
               <select v-model="refCat" @change="refPage = 1">
@@ -531,41 +574,55 @@ watch(() => route.query.product, () => { located = false; });
                 <option value="">数据类型</option>
                 <option v-for="item in [...new Set(data.fields.map((row) => row.dataType).filter(Boolean))]" :key="item">{{ item }}</option>
               </select>
+              <button type="button" class="hs-link" @click="clearRefFilter">清除筛选</button>
             </div>
             <div class="hs-actions" style="padding: 8px 16px">
               <button type="button" class="hs-link" @click="refsForm.selected = [...new Set(refsForm.selected.concat(enabledItems(data.fields).map((row) => row.key)))]">全选筛选结果</button>
               <button type="button" class="hs-link" @click="refsForm.selected = refsForm.selected.filter((key) => !enabledItems(data.fields).some((row) => row.key === key))">取消筛选结果</button>
+              <button type="button" class="hs-link" @click="pickGroup(data.fields, refCat)" :disabled="!refCat">整组选择维度</button>
             </div>
-            <label v-for="row in pagedItems(data.fields)" :key="row.key" class="hs-ii-row">
-              <input type="checkbox" :checked="refsForm.selected.includes(row.key)" @change="toggleKey(row.key)">
-              <div>
+            <div v-for="row in pagedItems(data.fields)" :key="row.key" class="hs-ii-row" :class="{ on: refsForm.selected.includes(row.key) }">
+              <input type="checkbox" :checked="refsForm.selected.includes(row.key)" @click.stop @change="toggleKey(row.key)">
+              <button type="button" @click="refItem = row">
                 <div class="li-title">{{ row.name }}</div>
-                <div class="li-meta">{{ row.key }} · {{ row.category }} · {{ row.dataType }}</div>
-              </div>
-              <button type="button" class="hs-link" @click.prevent="refItem = row">详情</button>
-            </label>
+                <div class="li-code">{{ row.key }} · {{ row.category }}</div>
+                <div class="li-desc">{{ row.dataType }}</div>
+              </button>
+            </div>
             <div class="hs-pager">
               <button type="button" :disabled="refPage <= 1" @click="refPage -= 1">上一页</button>
-              <span>{{ refPage }} / {{ Math.max(1, Math.ceil(enabledItems(data.fields).length / 20)) }}</span>
-              <button type="button" class="hs-link" @click="pickGroup(data.fields, refCat)" :disabled="!refCat">整组选择维度</button>
+              <span>{{ refPage }} / {{ itemPages(data.fields) }}</span>
+              <button type="button" :disabled="refPage >= itemPages(data.fields)" @click="refPage += 1">下一页</button>
             </div>
           </section>
           <article>
-            <div class="hs-pane-h">已选 {{ refsForm.selected.length }}</div>
-            <select v-model="inheritId">
-              <option value="">从其他产品继承</option>
-              <option v-for="row in data.products.filter((item) => item.id !== refsForm.id)" :key="row.id" :value="row.id">{{ row.name }}</option>
-            </select>
-            <button type="button" class="hs-btn" :disabled="!inheritId" @click="inherit(data.products)">合并可用引用</button>
-            <button type="button" class="hs-link" @click="refsForm.selected = []">清空</button>
-            <div v-for="key in refsForm.selected" :key="key" class="hs-ii-row">
-              <div>
-                <div class="li-title">{{ (fieldOf(data.fields, key) && fieldOf(data.fields, key).name) || key }}</div>
-                <div class="li-meta">{{ key }} · {{ (fieldOf(data.fields, key) && fieldOf(data.fields, key).status) || '失效' }}</div>
-              </div>
-              <button type="button" class="hs-link" @click="toggleKey(key)">移除</button>
+            <div class="hs-pane-h">
+              已选 {{ refsForm.selected.length }}
+              <button type="button" class="hs-link" @click="refsForm.selected = []">清空</button>
             </div>
-            <label class="hs-muted"><input type="checkbox" v-model="refsForm.enableAfterSave"> 保存引用后启用该产品</label>
+            <div class="hs-actions" style="padding: 12px 16px">
+              <select v-model="inheritId">
+                <option value="">从其他产品继承</option>
+                <option v-for="row in data.products.filter((item) => item.id !== refsForm.id)" :key="row.id" :value="row.id">{{ row.name }}</option>
+              </select>
+              <button type="button" class="hs-btn" :disabled="!inheritId" @click="inherit(data.products)">合并可用引用</button>
+            </div>
+            <template v-for="group in selectedGroups(data.fields)" :key="group[0]">
+              <div class="hs-sec">{{ group[0] }}</div>
+              <div v-for="key in group[1]" :key="key" class="hs-ii-row">
+                <button type="button" @click="refItem = fieldOf(data.fields, key)">
+                  <div class="li-title">
+                    {{ (fieldOf(data.fields, key) && fieldOf(data.fields, key).name) || key }}
+                    <span class="hs-link" @click.stop="toggleKey(key)">移除</span>
+                  </div>
+                  <div class="li-code">{{ key }} · {{ (fieldOf(data.fields, key) && fieldOf(data.fields, key).status) || '失效' }}</div>
+                </button>
+              </div>
+            </template>
+            <p v-if="!refsForm.selected.length" class="hs-muted" style="padding: 12px 16px">还没有引用。至少保留一条有效引用后再保存。</p>
+            <label class="hs-muted" style="display:flex;gap:8px;align-items:center;padding:12px 16px">
+              <input type="checkbox" v-model="refsForm.enableAfterSave"> 保存引用后启用该产品
+            </label>
           </article>
         </div>
         <div v-else-if="refItem">
